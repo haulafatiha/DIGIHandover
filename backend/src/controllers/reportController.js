@@ -200,7 +200,11 @@ const exportExcel = async (req, res) => {
       include: {
         user: { select: { id: true, name: true, jabatan: true, role: true } },
         items: true,
-        issue: true
+        issue: true,
+        evidences: {
+          where: { isActive: true },
+          include: { validationResults: { orderBy: { createdAt: 'desc' }, take: 1 } }
+        }
       }
     });
 
@@ -718,6 +722,54 @@ const exportExcel = async (req, res) => {
       r.getCell('unit').alignment = { horizontal: 'center' };
     });
 
+    // SHEET 4 (DIIS): Validasi AI & Bukti Foto Per-Item (jika terdapat data DIIS)
+    const diisRows = [];
+    handovers.forEach((h, hIdx) => {
+      const hCode = getHandoverCode(h, handoverNoMap, hIdx + 1);
+      (h.evidences || []).forEach(ev => {
+        const latestVr = ev.validationResults?.[0] || null;
+        const failedCrit = (latestVr?.criteriaChecks || []).filter(c => c.status !== 'PASS').map(c => c.criterionName).join(', ');
+        diisRows.push({
+          handoverNo: hCode,
+          nopol: h.noPolisi,
+          checklistVer: h.checklistVersionNo ? `v${h.checklistVersionNo}` : '-',
+          partName: ev.partName,
+          angle: ev.angle || '-',
+          aiStatus: ev.validationStatus,
+          finding: ev.inspectionFinding || '-',
+          confidence: ev.confidence != null ? `${Math.round(ev.confidence * 100)}%` : '-',
+          retries: ev.retryCount || 0,
+          latencyMs: latestVr?.latencyMs != null ? `${latestVr.latencyMs} ms` : '-',
+          failedCriteria: failedCrit || '-',
+          reason: ev.rejectionReason || '-',
+          sha256: ev.sha256Hash
+        });
+      });
+    });
+
+    if (diisRows.length > 0) {
+      const diisSheet = workbook.addWorksheet('Validasi AI (DIIS)');
+      diisSheet.columns = [
+        { header: 'ID Handover', key: 'handoverNo', width: 22 },
+        { header: 'No. Polisi', key: 'nopol', width: 14 },
+        { header: 'Versi Checklist', key: 'checklistVer', width: 14 },
+        { header: 'Bagian / Item', key: 'partName', width: 26 },
+        { header: 'Sudut', key: 'angle', width: 16 },
+        { header: 'Status Bukti AI', key: 'aiStatus', width: 16 },
+        { header: 'Temuan Kondisi', key: 'finding', width: 16 },
+        { header: 'Confidence', key: 'confidence', width: 12 },
+        { header: 'Retake', key: 'retries', width: 10 },
+        { header: 'Latency AI', key: 'latencyMs', width: 14 },
+        { header: 'Kriteria Gagal', key: 'failedCriteria', width: 28 },
+        { header: 'Alasan Penolakan', key: 'reason', width: 32 },
+        { header: 'SHA-256 Hash', key: 'sha256', width: 34 }
+      ];
+      const hdr = diisSheet.getRow(1);
+      hdr.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      hdr.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF002060' } };
+      diisRows.forEach(row => diisSheet.addRow(row));
+    }
+
     let downloadFilename = 'Laporan_Handover_Pertamina.xlsx';
     if (isSingle) {
       downloadFilename = `Handover_${handovers[0]?.noPolisi || 'Report'}_${getHandoverCode(handovers[0], handoverNoMap, 1)}.xlsx`;
@@ -876,7 +928,11 @@ const exportPdf = async (req, res) => {
         user: { select: { id: true, name: true, jabatan: true, role: true } },
         items: true,
         issue: true,
-        amtIssues: true
+        amtIssues: true,
+        evidences: {
+          where: { isActive: true },
+          include: { validationResults: { orderBy: { createdAt: 'desc' }, take: 1 } }
+        }
       }
     });
 
@@ -1395,6 +1451,35 @@ const exportPdf = async (req, res) => {
         prepareHeader: () => doc.font("Helvetica-Bold").fontSize(7.5).fillColor('#002060'),
         prepareRow: () => doc.font("Helvetica").fontSize(7).fillColor('black'),
       });
+
+      if (hSingle.evidences && hSingle.evidences.length > 0) {
+        doc.moveDown(1);
+        doc.fillColor('#002060').font('Helvetica-Bold').fontSize(12).text(`Validasi AI & Bukti Foto (DIIS • Checklist v${hSingle.checklistVersionNo || 1})`, 30, doc.y);
+        doc.moveDown(0.5);
+        await doc.table({
+          headers: [
+            { label: 'OBJEK / SUDUT', property: 'part', width: 150 },
+            { label: 'STATUS BUKTI AI', property: 'status', width: 110 },
+            { label: 'TEMUAN KONDISI', property: 'finding', width: 100 },
+            { label: 'RETRY / LATENCY', property: 'perf', width: 110 },
+            { label: 'CATATAN AI / KRITERIA GAGAL', property: 'note', width: 280 }
+          ],
+          datas: hSingle.evidences.map(ev => {
+            const vr = ev.validationResults?.[0];
+            const failed = (vr?.criteriaChecks || []).filter(c => c.status !== 'PASS').map(c => c.criterionName).join(', ');
+            return {
+              part: `${ev.partName} (${ev.angle || '-'})`,
+              status: `${ev.validationStatus}${ev.confidence != null ? ` (${Math.round(ev.confidence * 100)}%)` : ''}`,
+              finding: ev.inspectionFinding || '-',
+              perf: `Retake: ${ev.retryCount || 0} • ${vr?.latencyMs != null ? `${vr.latencyMs}ms` : '-'}`,
+              note: ev.rejectionReason || failed || (ev.damageIndications?.[0]?.description) || 'Lulus seluruh kriteria AI'
+            };
+          })
+        }, {
+          prepareHeader: () => doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#002060'),
+          prepareRow: () => doc.font('Helvetica').fontSize(7).fillColor('black')
+        });
+      }
     }
 
     doc.moveDown(1.2);

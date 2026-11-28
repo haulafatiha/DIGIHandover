@@ -15,6 +15,10 @@ import { getItemOptionLabels } from '../../utils/checklistHelper';
 import { handleLogoutAndReset } from '../../utils/authHelper';
 import { reverseGeocodeCoords } from '../../utils/geocodingHelper';
 import { useSubpageBackHandler } from '../../hooks/useSubpageBackHandler';
+import AuthenticatedEvidenceImage from '../../components/AuthenticatedEvidenceImage';
+import DiisEvidenceViewerModal from '../../components/DiisEvidenceViewerModal';
+import { translateEvidenceStatus, translateInspectionFinding, getEvidenceStatusColors } from '../../utils/diisHelper';
+import { fetchVehicleComparisons } from '../../utils/diisService';
 
 const glassStyle = Platform.OS === 'web' ? { backdropFilter: 'blur(24px)' } : {};
 
@@ -41,6 +45,8 @@ export default function HandoverDetailScreen({ route, navigation }) {
   const [exporting, setExporting] = useState(false);
   const [detectedAddress, setDetectedAddress] = useState(initialHandover?.locationAddress || null);
   const [isDetectingAddress, setIsDetectingAddress] = useState(false);
+  const [selectedDiisEvidence, setSelectedDiisEvidence] = useState(null);
+  const [vehicleComparisons, setVehicleComparisons] = useState([]);
 
   useEffect(() => {
     if (handover?.locationAddress) {
@@ -150,6 +156,66 @@ export default function HandoverDetailScreen({ route, navigation }) {
     }
   };
 
+  const handleExportDiisPdf = async () => {
+    if (!user || (user.role !== 'ADMIN' && user.role !== 'SUPER_ADMIN')) {
+      Toast.show({ type: 'error', text1: 'Akses Ditolak', text2: 'Hanya Admin yang dapat mengekspor laporan AI DIIS.' });
+      return;
+    }
+    if (!handover?.id) return;
+
+    try {
+      setExporting(true);
+      const token = await AsyncStorage.getItem('token');
+      const url = `${API_URL}/api/diis/reports/pdf/${handover.id}`;
+      if (Platform.OS === 'web') {
+        const resp = await fetch(url, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'ngrok-skip-browser-warning': 'true'
+          }
+        });
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const blob = await resp.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = `DIIS_Report_${handover.noPolisi || handover.id}.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+        Toast.show({ type: 'success', text1: 'Berhasil', text2: 'Laporan PDF DIIS berhasil diunduh.' });
+      } else {
+        const fileUri = `${FileSystem.documentDirectory}DIIS_Report_${handover.noPolisi || 'Report'}.pdf`;
+        const downloadRes = await FileSystem.downloadAsync(url, fileUri, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'ngrok-skip-browser-warning': 'true'
+          }
+        });
+        if (downloadRes.status === 200) {
+          if (await Sharing.isAvailableAsync()) {
+            await Sharing.shareAsync(downloadRes.uri, {
+              mimeType: 'application/pdf',
+              dialogTitle: 'Bagikan Laporan Audit AI (DIIS)',
+              UTI: 'com.adobe.pdf'
+            });
+          } else {
+            Toast.show({ type: 'success', text1: 'Sukses', text2: 'File PDF DIIS berhasil diunduh.' });
+          }
+        } else {
+          Toast.show({ type: 'error', text1: 'Gagal', text2: `Gagal mengunduh PDF DIIS. Status: ${downloadRes.status}` });
+        }
+      }
+    } catch (err) {
+      Toast.show({ type: 'error', text1: 'Gagal Mengunduh PDF DIIS', text2: err.message });
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const handleExportPdf = async () => {
     if (!user || (user.role !== 'ADMIN' && user.role !== 'SUPER_ADMIN')) {
       Toast.show({ type: 'error', text1: 'Akses Ditolak', text2: 'Hanya Admin yang dapat mengekspor laporan.' });
@@ -228,6 +294,9 @@ export default function HandoverDetailScreen({ route, navigation }) {
       const data = await response.json();
       if (response.ok && data.success && data.handover) {
         setHandover(data.handover);
+        if (data.handover.noPolisi) {
+          fetchVehicleComparisons(data.handover.noPolisi).then(setVehicleComparisons).catch(() => {});
+        }
       } else {
         setFetchError(data.error || 'Data riwayat handover tidak ditemukan.');
       }
@@ -558,6 +627,10 @@ export default function HandoverDetailScreen({ route, navigation }) {
             rightAction={
               isLargeScreen && user && (user.role === 'ADMIN' || user.role === 'SUPER_ADMIN') && (
                 <View style={tw`flex-row items-center gap-2.5`}>
+                  <TouchableOpacity onPress={handleExportDiisPdf} disabled={exporting} style={tw`bg-[#6D28D9] px-4 py-2 rounded-xl flex-row items-center shadow-md active:scale-95`}>
+                    <Ionicons name="sparkles-outline" size={16} color="white" />
+                    <Text style={tw`text-white font-bold text-xs ml-1.5`}>PDF DIIS</Text>
+                  </TouchableOpacity>
                   <TouchableOpacity onPress={handleExportPdf} disabled={exporting} style={tw`bg-[#ED1C24] px-4 py-2 rounded-xl flex-row items-center shadow-md active:scale-95`}>
                     <Ionicons name="document-outline" size={16} color="white" />
                     <Text style={tw`text-white font-bold text-xs ml-1.5`}>Export PDF</Text>
@@ -588,6 +661,12 @@ export default function HandoverDetailScreen({ route, navigation }) {
                     <Text style={tw`text-2xl font-black text-gray-800 tracking-tight`}>{handover.noPolisi}</Text>
                     <View style={tw`flex-row items-center flex-wrap gap-2 mt-1.5`}>
                       <Text style={tw`text-sm text-gray-600 font-bold`}>Shift {handover.shift}</Text>
+                      {handover.checklistVersionNo ? (
+                        <View style={tw`px-2.5 py-0.5 rounded-full bg-purple-50 border border-purple-200 flex-row items-center`}>
+                          <Ionicons name="git-branch-outline" size={12} color="#7C3AED" style={tw`mr-1`} />
+                          <Text style={tw`text-xs font-bold text-purple-700`}>Checklist v{handover.checklistVersionNo}</Text>
+                        </View>
+                      ) : null}
                       {handover.type ? (
                         <View style={tw`px-2.5 py-0.5 rounded-full ${handover.type === 'mulai' ? 'bg-blue-50 border border-blue-200' : 'bg-purple-50 border border-purple-200'} flex-row items-center`}>
                           <Ionicons
@@ -798,6 +877,79 @@ export default function HandoverDetailScreen({ route, navigation }) {
                 </View>
               )}
             </View>
+
+            {/* DIIS Per-Item AI Evidence & Validation Summary */}
+            {Array.isArray(handover.evidences) && handover.evidences.length > 0 && (
+              <View style={tw`bg-white rounded-3xl shadow-md border border-purple-100 overflow-hidden mb-5`}>
+                <LinearGradient colors={['#F5F3FF', '#EDE9FE']} style={tw`p-5 flex-row items-center justify-between border-b border-purple-200`}>
+                  <View style={tw`flex-row items-center flex-1`}>
+                    <View style={tw`bg-purple-600 p-2 rounded-xl mr-3 shadow-sm`}>
+                      <Ionicons name="sparkles" size={20} color="#FFFFFF" />
+                    </View>
+                    <View>
+                      <Text style={tw`font-extrabold text-base text-purple-950`}>Bukti Foto & Validasi AI (DIIS)</Text>
+                      <Text style={tw`text-xs text-purple-700`}>
+                        {handover.evidences.length} bukti terautentikasi • Klik foto untuk audit AI lengkap
+                      </Text>
+                    </View>
+                  </View>
+                </LinearGradient>
+
+                <View style={tw`p-4 gap-3`}>
+                  {handover.evidences.map((ev) => {
+                    const sc = getEvidenceStatusColors(ev.validationStatus, ev.inspectionFinding);
+                    return (
+                      <TouchableOpacity
+                        key={ev.id}
+                        onPress={() => setSelectedDiisEvidence(ev)}
+                        style={tw`flex-row bg-slate-50 rounded-2xl p-3 border border-gray-200 items-center`}
+                      >
+                        <AuthenticatedEvidenceImage
+                          evidenceId={ev.id}
+                          variant="thumb"
+                          style={tw`w-16 h-16 rounded-xl mr-3`}
+                        />
+                        <View style={tw`flex-1`}>
+                          <Text style={tw`text-gray-800 font-bold text-sm`} numberOfLines={1}>{ev.partName}</Text>
+                          <Text style={tw`text-gray-500 text-xs mt-0.5`}>Sudut: {ev.angle || '-'} • Retry: {ev.retryCount || 0}</Text>
+                          <View style={tw`flex-row flex-wrap gap-1.5 mt-1.5`}>
+                            <View style={[tw`px-2 py-0.5 rounded-full border`, { backgroundColor: sc.bg, borderColor: sc.border }]}>
+                              <Text style={[tw`text-[10px] font-extrabold`, { color: sc.text }]}>
+                                {translateEvidenceStatus(ev.validationStatus)}
+                              </Text>
+                            </View>
+                            {ev.inspectionFinding && (
+                              <View style={tw`px-2 py-0.5 rounded-full ${ev.inspectionFinding === 'FAIL' ? 'bg-red-100' : 'bg-emerald-100'}`}>
+                                <Text style={tw`text-[10px] font-extrabold ${ev.inspectionFinding === 'FAIL' ? 'text-red-700' : 'text-emerald-700'}`}>
+                                  {translateInspectionFinding(ev.inspectionFinding)}
+                                </Text>
+                              </View>
+                            )}
+                          </View>
+                        </View>
+                        <Ionicons name="chevron-forward" size={18} color="#64748B" />
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {vehicleComparisons.length > 0 && (
+                  <View style={tw`px-4 pb-4 pt-2 border-t border-purple-100`}>
+                    <Text style={tw`text-xs font-extrabold text-purple-900 uppercase mb-2`}>Riwayat Perbandingan Before / After</Text>
+                    {vehicleComparisons.slice(0, 3).map(cmp => (
+                      <View key={cmp.id} style={tw`bg-purple-50/50 rounded-xl p-3 mb-2 border border-purple-100`}>
+                        <Text style={tw`text-xs font-bold text-gray-800`}>
+                          {cmp.partName} ({cmp.angle || '-'}) — {cmp.comparable ? (cmp.changesDetected ? 'Perubahan Terdeteksi' : 'Tidak Ada Perubahan') : 'Tidak Dapat Dibandingkan'}
+                        </Text>
+                        <Text style={tw`text-[11px] text-gray-600 mt-0.5`}>
+                          {cmp.incompatibilityReason || cmp.changeSummary || '-'}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
+              </View>
+            )}
 
             {/* Catatan Umum */}
             {effectiveNotes ? (
@@ -1020,6 +1172,12 @@ export default function HandoverDetailScreen({ route, navigation }) {
           )}
         </View>
       </Modal>
+
+      <DiisEvidenceViewerModal
+        visible={!!selectedDiisEvidence}
+        evidence={selectedDiisEvidence}
+        onClose={() => setSelectedDiisEvidence(null)}
+      />
     </View>
   );
 }

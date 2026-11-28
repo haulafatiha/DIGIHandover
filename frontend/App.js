@@ -50,6 +50,8 @@ import WorkerListScreen from './screens/admin/WorkerListScreen';
 import PengawasListScreen from './screens/admin/PengawasListScreen';
 import VehicleListScreen from './screens/admin/VehicleListScreen';
 import ChecklistManagerScreen from './screens/admin/ChecklistManagerScreen';
+import DiisChecklistStudioScreen from './screens/admin/DiisChecklistStudioScreen';
+import DiisAnalyticsScreen from './screens/admin/DiisAnalyticsScreen';
 import AdminListScreen from './screens/admin/AdminListScreen';
 import AuditLogScreen from './screens/admin/AuditLogScreen';
 import ActiveSessionsScreen from './screens/admin/ActiveSessionsScreen';
@@ -325,6 +327,8 @@ export default function App() {
               <Stack.Screen name="IssueDetail" component={IssueDetailScreen} />
               <Stack.Screen name="MessageCenter" component={MessageCenterScreen} />
               <Stack.Screen name="ChecklistManager" component={ChecklistManagerScreen} />
+              <Stack.Screen name="DiisChecklistStudio" component={DiisChecklistStudioScreen} />
+              <Stack.Screen name="DiisAnalytics" component={DiisAnalyticsScreen} />
               <Stack.Screen name="WorkerList" component={WorkerListScreen} />
               <Stack.Screen name="PengawasList" component={PengawasListScreen} />
               <Stack.Screen name="AdminList" component={AdminListScreen} />

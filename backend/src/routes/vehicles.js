@@ -247,7 +247,7 @@ router.post('/', authenticateToken, authorizeRole(['ADMIN', 'SUPER_ADMIN']), asy
   try {
     const { error, value } = vehicleSchema.validate(req.body);
     if (error) return res.status(400).json({ error: error.details[0].message });
-    const { noPolisi, barcode, jenisKendaraan, kapasitas, brand, status } = value;
+    const { noPolisi, barcode, jenisKendaraan, kapasitas, brand, sealNumber, status } = value;
 
     if (/[\/\\]|\.\./.test(barcode)) {
       return res.status(400).json({ error: 'Format barcode tidak valid' });
@@ -280,6 +280,7 @@ router.post('/', authenticateToken, authorizeRole(['ADMIN', 'SUPER_ADMIN']), asy
         jenisKendaraan,
         kapasitas,
         brand,
+        sealNumber: sealNumber || null,
         status: status || 'READY_TO_START'
       }
     });
@@ -304,7 +305,7 @@ router.put('/:id', authenticateToken, authorizeRole(['ADMIN', 'SUPER_ADMIN']), a
   try {
     const { error, value } = vehicleSchema.validate(req.body);
     if (error) return res.status(400).json({ error: error.details[0].message });
-    const { noPolisi, barcode, jenisKendaraan, kapasitas, brand, status } = value;
+    const { noPolisi, barcode, jenisKendaraan, kapasitas, brand, sealNumber, status } = value;
     const vehicleId = req.params.id;
 
     if (/[\/\\]|\.\./.test(barcode)) {
@@ -328,7 +329,15 @@ router.put('/:id', authenticateToken, authorizeRole(['ADMIN', 'SUPER_ADMIN']), a
 
     const vehicle = await prisma.vehicle.update({
       where: { id: vehicleId },
-      data: { noPolisi, barcode, jenisKendaraan, kapasitas, brand, status: status || oldVehicle.status }
+      data: {
+        noPolisi,
+        barcode,
+        jenisKendaraan,
+        kapasitas,
+        brand,
+        ...(sealNumber !== undefined ? { sealNumber: sealNumber || null } : {}),
+        status: status || oldVehicle.status
+      }
     });
 
     if (oldVehicle.barcode !== barcode) {

@@ -158,7 +158,9 @@ export default function ChecklistManagerScreen({ navigation }) {
 
   const loadItems = async () => {
     try {
-      const res = await axios.get(`${API_URL}/api/checklists`);
+      const token = await AsyncStorage.getItem('token');
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const res = await axios.get(`${API_URL}/api/checklists`, { headers });
       setItems(res.data);
     } catch (e) {
       console.error(e);
@@ -295,16 +297,28 @@ export default function ChecklistManagerScreen({ navigation }) {
             }}
             rightAction={
               isLargeScreen && (user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN') ? (
-                <TouchableOpacity onPress={openAddModal} style={tw`flex-row items-center bg-[#00A651] px-4 py-2.5 rounded-2xl shadow-md`}>
-                  <Ionicons name="add-circle-outline" size={20} color="white" />
-                  <Text style={tw`text-white font-bold text-sm ml-1.5`}>Tambah Item</Text>
-                </TouchableOpacity>
+                <View style={tw`flex-row items-center gap-2`}>
+                  <TouchableOpacity onPress={() => navigation.navigate('DiisChecklistStudio')} style={tw`flex-row items-center bg-purple-600 px-4 py-2.5 rounded-2xl shadow-md`}>
+                    <Ionicons name="sparkles" size={18} color="white" />
+                    <Text style={tw`text-white font-bold text-sm ml-1.5`}>DIIS Studio & AI Rules</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={openAddModal} style={tw`flex-row items-center bg-[#00A651] px-4 py-2.5 rounded-2xl shadow-md`}>
+                    <Ionicons name="add-circle-outline" size={20} color="white" />
+                    <Text style={tw`text-white font-bold text-sm ml-1.5`}>Tambah Item</Text>
+                  </TouchableOpacity>
+                </View>
               ) : null
             }
           />
 
-          <View style={tw`px-6 mb-2`}>
-            <Text style={tw`text-gray-500 font-medium text-sm`}>Edit pertanyaan yang akan muncul di Form Handover AMT secara real-time.</Text>
+          <View style={tw`px-6 mb-2 flex-row flex-wrap items-center justify-between gap-2`}>
+            <Text style={tw`text-gray-500 font-medium text-sm flex-1`}>Edit pertanyaan yang akan muncul di Form Handover AMT secara real-time.</Text>
+            {!isLargeScreen && (user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN') && (
+              <TouchableOpacity onPress={() => navigation.navigate('DiisChecklistStudio')} style={tw`bg-purple-600 px-3 py-1.5 rounded-xl flex-row items-center`}>
+                <Ionicons name="sparkles" size={14} color="white" />
+                <Text style={tw`text-white font-bold text-xs ml-1`}>DIIS Studio</Text>
+              </TouchableOpacity>
+            )}
           </View>
 
           <FlatList

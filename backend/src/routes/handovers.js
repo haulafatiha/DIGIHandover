@@ -182,6 +182,55 @@ router.post('/', authenticateToken, upload.any(), optimizeImages, async (req, re
       return res.status(404).json({ error: 'Kendaraan tidak ditemukan' });
     }
 
+    // DIIS Anti-Bypass Enforcement:
+    // Jika ada inspectionSessionId eksplisit, delegasikan ke finalizeInspectionSession.
+    // Jika tidak ada inspectionSessionId, cek apakah ada versi checklist PUBLISHED aktif yang mewajibkan validasi AI.
+    if (req.body.inspectionSessionId) {
+      const { finalizeInspectionSession } = require('../services/inspectionSessionService');
+      const result = await finalizeInspectionSession(req.body.inspectionSessionId, {
+        userId,
+        userRole: req.user?.role,
+        payload: {
+          ...value,
+          odoMeter: req.body.odoMeter,
+          notes: req.body.notes,
+          idempotencyKey: req.body.idempotencyKey
+        }
+      });
+      return res.status(result.idempotentReplay ? 200 : 201).json({ success: true, handover: result.handover, session: result.session });
+    }
+
+    if (prisma.checklistVersion?.findFirst) {
+      const activeVersionWithAi = await prisma.checklistVersion.findFirst({
+        where: {
+          status: 'PUBLISHED',
+          template: { isActive: true, isArchived: false }
+        },
+        orderBy: [{ publishedAt: 'desc' }, { versionNumber: 'desc' }],
+        include: {
+          items: {
+            where: { isActive: true, aiValidationEnabled: true, isRequired: true }
+          }
+        }
+      });
+
+      const relevantAiItems = (activeVersionWithAi?.items || []).filter(it => {
+        const applies = String(it.appliesToType || 'ALL').toLowerCase();
+        const processType = String(type || 'mulai').toLowerCase();
+        const typeMatch = applies === 'all' || applies === processType;
+        const vehMatch = !it.vehicleType || !vehicleForTokenCheck.jenisKendaraan || it.vehicleType.toLowerCase() === vehicleForTokenCheck.jenisKendaraan.toLowerCase();
+        return typeMatch && vehMatch;
+      });
+
+      if (relevantAiItems.length > 0) {
+        return res.status(400).json({
+          error: 'Standar inspeksi aktif mewajibkan validasi bukti foto AI melalui alur DIIS Inspection Session. Pengiriman langsung melalui endpoint legacy diblokir.',
+          requireInspectionSession: true,
+          requiredAiItemCount: relevantAiItems.length
+        });
+      }
+    }
+
     if (process.env.NODE_ENV !== 'test' || scanToken) {
       const tokenResult = scanTokenService.consume(
         scanToken,
@@ -860,7 +909,15 @@ router.get('/:id', authenticateToken, async (req, res) => {
         user: { select: { name: true, jabatan: true } },
         items: true,
         photos: true,
-        issue: true
+        issue: true,
+        checklistVersion: { include: { template: true } },
+        evidences: {
+          where: { isActive: true },
+          include: {
+            validationResults: { orderBy: { createdAt: 'desc' }, take: 1 },
+            validationAttempts: { orderBy: { attemptNumber: 'asc' } }
+          }
+        }
       }
     });
 
@@ -876,7 +933,15 @@ router.get('/:id', authenticateToken, async (req, res) => {
             user: { select: { name: true, jabatan: true } },
             items: true,
             photos: true,
-            issue: true
+            issue: true,
+            checklistVersion: { include: { template: true } },
+            evidences: {
+              where: { isActive: true },
+              include: {
+                validationResults: { orderBy: { createdAt: 'desc' }, take: 1 },
+                validationAttempts: { orderBy: { attemptNumber: 'asc' } }
+              }
+            }
           }
         });
       }

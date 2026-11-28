@@ -492,7 +492,7 @@ export default function PengawasDashboardScreen({ navigation }) {
 
                 {/* Daftar Pekerja Full Width Card */}
                 <TouchableOpacity
-                  style={[tw`w-full p-4 sm:p-5 rounded-[28px] border border-white/60 mb-8 flex-row items-center justify-between`, { backgroundColor: 'rgba(255,255,255,0.8)', ...glassStyle, shadowColor: '#00A651', shadowOpacity: 0.1, shadowRadius: 20 }]}
+                  style={[tw`w-full p-4 sm:p-5 rounded-[28px] border border-white/60 mb-4 flex-row items-center justify-between`, { backgroundColor: 'rgba(255,255,255,0.8)', ...glassStyle, shadowColor: '#00A651', shadowOpacity: 0.1, shadowRadius: 20 }]}
                   onPress={() => navigation.navigate('WorkerList')}
                 >
                   <View style={tw`flex-row items-center flex-1 min-w-0 mr-3`}>
@@ -506,6 +506,25 @@ export default function PengawasDashboardScreen({ navigation }) {
                   </View>
                   <View style={tw`w-9 h-9 bg-green-50 rounded-full items-center justify-center shrink-0`}>
                     <Feather name="chevron-right" size={20} color="#00A651" />
+                  </View>
+                </TouchableOpacity>
+
+                {/* Monitoring Audit AI DIIS Card */}
+                <TouchableOpacity
+                  style={[tw`w-full p-4 sm:p-5 rounded-[28px] border border-purple-200 mb-8 flex-row items-center justify-between`, { backgroundColor: 'rgba(255,255,255,0.85)', ...glassStyle, shadowColor: '#7C3AED', shadowOpacity: 0.1, shadowRadius: 20 }]}
+                  onPress={() => navigation.navigate('History')}
+                >
+                  <View style={tw`flex-row items-center flex-1 min-w-0 mr-3`}>
+                    <View style={tw`w-12 h-12 bg-purple-100 rounded-full items-center justify-center mr-3.5 shrink-0`}>
+                      <Ionicons name="sparkles" size={22} color="#7C3AED" />
+                    </View>
+                    <View style={tw`flex-1 min-w-0 justify-center py-0.5`}>
+                      <Text style={tw`text-lg sm:text-xl font-black text-gray-800 tracking-tight leading-tight`} numberOfLines={1}>Monitoring Audit AI (DIIS)</Text>
+                      <Text style={tw`text-[10px] sm:text-[11px] text-purple-700 font-black uppercase tracking-wider mt-1 leading-normal`} numberOfLines={1}>Riwayat Bukti Foto & Status Validasi</Text>
+                    </View>
+                  </View>
+                  <View style={tw`w-9 h-9 bg-purple-50 rounded-full items-center justify-center shrink-0`}>
+                    <Feather name="chevron-right" size={20} color="#7C3AED" />
                   </View>
                 </TouchableOpacity>
               </>

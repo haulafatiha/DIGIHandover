@@ -19,6 +19,20 @@ import { reverseGeocodeCoords } from '../../utils/geocodingHelper';
 import { useSubpageBackHandler } from '../../hooks/useSubpageBackHandler';
 import CameraFlashControl from '../../components/CameraFlashControl';
 import { FLASH_MODES } from '../../utils/cameraFlashHelper';
+import AuthenticatedEvidenceImage from '../../components/AuthenticatedEvidenceImage';
+import DiisSmartCameraModal from '../../components/DiisSmartCameraModal';
+import {
+  createInspectionSession,
+  fetchInspectionSession,
+  fetchActiveChecklist,
+  updateSessionItemState,
+  uploadSessionEvidence,
+  finalizeInspectionSession
+} from '../../utils/diisService';
+import {
+  translateEvidenceStatus,
+  getEvidenceStatusColors
+} from '../../utils/diisHelper';
 
 
 const DEFAULT_ITEMS = [
@@ -198,6 +212,11 @@ export default function HandoverFormScreen({ route, navigation }) {
   const isSubmittingRef = useRef(false);
   const isExitingRef = useRef(false);
   const cameraRef = useRef(null);
+  const idempotencyKeyRef = useRef(`ho_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
+
+  // DIIS Inspection Session State (Backend-Authoritative)
+  const [diisSession, setDiisSession] = useState(null);
+  const [diisCameraTarget, setDiisCameraTarget] = useState(null); // { itemVersion, photoRequirement, existingEvidence }
 
 
   const showValidationError = (title, message) => {
@@ -360,6 +379,11 @@ export default function HandoverFormScreen({ route, navigation }) {
           }
 
           return {
+            itemVersionId: item.itemVersionId || null,
+            instruction: item.instruction || null,
+            aiValidationEnabled: Boolean(item.aiValidationEnabled),
+            photoRequirements: item.photoRequirements || [],
+            criteria: item.criteria || [],
             category: item.category,
             name: item.name,
             status: status,
@@ -383,14 +407,74 @@ export default function HandoverFormScreen({ route, navigation }) {
       try {
         const token = await AsyncStorage.getItem('token');
         const headers = token ? { Authorization: `Bearer ${token}` } : {};
-        const res = await axios.get(`${API_URL}/api/checklists`, { headers });
-        let sourceItems = res.data;
-        if (!sourceItems || sourceItems.length === 0) {
-          sourceItems = DEFAULT_ITEMS;
+
+        // Inisialisasi DIIS Inspection Session & load active published checklist
+        let sessionData = null;
+        if (initialNoPolisi && scanToken) {
+          try {
+            sessionData = await createInspectionSession({
+              noPolisi: initialNoPolisi,
+              scanToken,
+              processType: type || 'mulai',
+              idempotencyKey: idempotencyKeyRef.current
+            });
+            setDiisSession(sessionData);
+          } catch (sessErr) {
+            console.log('[DIIS] Session init fallback:', sessErr?.response?.data?.error || sessErr.message);
+          }
         }
-        setItems(mapSourceItems(sourceItems));
+
+        const sessionChecklistItems = (sessionData?.sessionItems || [])
+          .filter(si => si.itemVersion?.itemKind !== 'OVERVIEW_PHOTO')
+          .map(si => ({
+            id: si.itemVersionId,
+            itemVersionId: si.itemVersionId,
+            category: si.category,
+            name: si.name,
+            severity: si.severity,
+            instruction: si.itemVersion?.instruction || null,
+            aiValidationEnabled: Boolean(si.itemVersion?.aiValidationEnabled),
+            photoRequirements: si.itemVersion?.photoRequirements || [],
+            criteria: si.itemVersion?.criteria || []
+          }));
+
+        if (sessionChecklistItems.length > 0) {
+          setItems(mapSourceItems(sessionChecklistItems));
+        } else {
+          let sourceItems = null;
+          try {
+            const activeVer = await fetchActiveChecklist({ processType: type === 'akhiri' ? 'AKHIRI' : 'MULAI' });
+            if (activeVer?.items && activeVer.items.length > 0) {
+              sourceItems = activeVer.items
+                .filter(it => it.itemKind !== 'OVERVIEW_PHOTO')
+                .map(it => ({
+                  id: it.id,
+                  itemVersionId: it.id,
+                  category: it.category,
+                  name: it.name,
+                  severity: it.severity,
+                  instruction: it.instruction || null,
+                  aiValidationEnabled: Boolean(it.aiValidationEnabled),
+                  photoRequirements: it.photoRequirements || [],
+                  criteria: it.criteria || []
+                }));
+            }
+          } catch (_) {}
+
+          if (!sourceItems || sourceItems.length === 0) {
+            try {
+              const res = await axios.get(`${API_URL}/api/checklists`, { headers });
+              sourceItems = res.data;
+            } catch (_) {}
+          }
+
+          if (!sourceItems || sourceItems.length === 0) {
+            sourceItems = DEFAULT_ITEMS;
+          }
+          setItems(mapSourceItems(sourceItems));
+        }
       } catch (e) {
-        console.error("Gagal mengambil checklist dari API, menggunakan default:", e);
+        console.warn("Checklist load fallback to default:", e?.message || e);
         setItems(mapSourceItems(DEFAULT_ITEMS));
       }
     };
@@ -563,6 +647,7 @@ export default function HandoverFormScreen({ route, navigation }) {
 
   // UPDATE ITEMS LOGIC
   const setItemStatus = (index, statusValue) => {
+    const targetItem = items[index];
     setItems(prevItems => {
       const next = [...prevItems];
       if (!next[index]) return prevItems;
@@ -573,6 +658,15 @@ export default function HandoverFormScreen({ route, navigation }) {
       };
       return next;
     });
+
+    if (diisSession?.id && targetItem?.itemVersionId) {
+      updateSessionItemState(diisSession.id, targetItem.itemVersionId, {
+        isGood: statusValue === 'BAIK',
+        notes: statusValue === 'BAIK' ? '' : (targetItem.catatan || null)
+      }).then(updatedSess => {
+        if (updatedSess) setDiisSession(updatedSess);
+      }).catch(() => {});
+    }
 
     if (statusValue === 'BAIK') {
       // Hapus foto kerusakan item ini jika user memilih atau membatalkan ke BAIK
@@ -791,10 +885,27 @@ export default function HandoverFormScreen({ route, navigation }) {
       return;
     }
 
-    // 6. Validasi Wajib Foto Kerusakan
-    const missingIssuePhotos = items.filter((item, idx) => item.status === 'RUSAK' && item.category === 'A' && !photos[`item_${idx}`]);
-    if (missingIssuePhotos.length > 0) {
-      showValidationError("Foto Kerusakan Belum Lengkap", `Harap ambil foto untuk kerusakan pada item:\n"${missingIssuePhotos[0].name}"`);
+    // 6. Validasi Wajib Foto Item (DIIS AI Evidence atau Legacy Foto Kerusakan/Normal)
+    const missingItemPhoto = items.find((item, idx) => {
+      const hasDiisReq = Boolean(diisSession?.id && item.itemVersionId);
+      if (hasDiisReq) {
+        const activeEv = (diisSession.evidences || []).find(e => e.itemVersionId === item.itemVersionId && e.isActive);
+        if (!activeEv && !photos[`item_${idx}`]) return true;
+        if (item.aiValidationEnabled && activeEv && activeEv.validationStatus !== 'VALID') return true;
+        return false;
+      }
+      if (!photos[`item_${idx}`]) return true;
+      return false;
+    });
+    if (missingItemPhoto) {
+      const hasDiisReq = Boolean(diisSession?.id && missingItemPhoto.itemVersionId);
+      const activeEv = hasDiisReq
+        ? (diisSession.evidences || []).find(e => e.itemVersionId === missingItemPhoto.itemVersionId && e.isActive)
+        : null;
+      const reasonMsg = activeEv && missingItemPhoto.aiValidationEnabled && activeEv.validationStatus !== 'VALID'
+        ? `Foto pada item "${missingItemPhoto.name}" belum lolos validasi AI (${translateEvidenceStatus(activeEv.validationStatus)}). Silakan periksa atau ambil ulang.`
+        : `Harap ambil foto wajib untuk item:\n"${missingItemPhoto.name}"`;
+      showValidationError("Foto Item Belum Lengkap", reasonMsg);
       return;
     }
 
@@ -924,28 +1035,97 @@ export default function HandoverFormScreen({ route, navigation }) {
         authHeaders['x-scan-token'] = scanToken;
       }
 
-      // Helper untuk submit dengan timeout tinggi (90s) agar aman untuk upload banyak foto
-      const executeSubmit = async () => {
-        return await axios.post(`${API_URL}/api/handovers`, formData, {
-          headers: {
-            ...authHeaders
-          },
-          timeout: 90000, // 90 detik khusus upload multipart foto berukuran besar
-        });
-      };
-
+      // Jika DIIS Inspection Session aktif, sinkronkan foto overview & finalisasi via server-side session engine
       let response;
-      try {
-        response = await executeSubmit();
-      } catch (firstErr) {
-        // Jika gagal karena timeout atau Network Error (bukan validasi 4xx/5xx), coba kirim ulang otomatis 1 kali
-        const isNetworkOrTimeout = !firstErr.response || firstErr.code === 'ECONNABORTED' || (firstErr.message && firstErr.message.includes('Network Error'));
-        if (isNetworkOrTimeout) {
-          console.warn('[HandoverForm] Pengiriman pertama terkena masalah jaringan/timeout, mencoba ulang secara otomatis...');
-          await new Promise(r => setTimeout(r, 1200));
+      if (diisSession?.id) {
+        const latestSess = await fetchInspectionSession(diisSession.id);
+        const overviewSessionItems = (latestSess?.sessionItems || []).filter(
+          si => si.itemVersion?.itemKind === 'OVERVIEW_PHOTO'
+        );
+
+        for (const side of REQUIRED_PHOTOS) {
+          const capturedPhoto = photos[side];
+          if (!capturedPhoto || capturedPhoto.isInherited) continue;
+          const matchingOverview = overviewSessionItems.find(si =>
+            (si.itemVersion?.photoRequirements || []).some(pr => String(pr.requiredAngle || '').toLowerCase() === side.toLowerCase()) ||
+            String(si.name || '').toLowerCase().includes(side.toLowerCase())
+          );
+          if (matchingOverview) {
+            const alreadyUploaded = (latestSess?.evidences || []).some(ev => ev.itemVersionId === matchingOverview.itemVersionId && ev.isActive);
+            if (!alreadyUploaded) {
+              await uploadSessionEvidence(diisSession.id, {
+                itemVersionId: matchingOverview.itemVersionId,
+                photoRequirementId: matchingOverview.itemVersion?.photoRequirements?.[0]?.id || null,
+                angle: side,
+                partName: matchingOverview.name,
+                gpsLat: currentLoc?.latitude ?? null,
+                gpsLng: currentLoc?.longitude ?? null,
+                gpsAddress: capturedPhoto.addressStr || null,
+                captureTimestamp: new Date().toISOString(),
+                photo: { uri: capturedPhoto.uri, fileName: `overview_${side.toLowerCase()}.jpg`, mimeType: 'image/jpeg' }
+              });
+            }
+          }
+        }
+
+        // Pastikan seluruh jawaban item tersinkron ke session backend sebelum finalisasi
+        for (const item of items) {
+          if (item.itemVersionId) {
+            await updateSessionItemState(diisSession.id, item.itemVersionId, {
+              isGood: item.status === 'BAIK',
+              notes: item.catatan || null
+            });
+          }
+        }
+
+        const finalizedRes = await finalizeInspectionSession(diisSession.id, {
+          shift,
+          type: type || 'mulai',
+          odoMeter,
+          amt1: amt1 || '',
+          amt2: amt2 || '',
+          notes: notes?.trim() || '',
+          locationLat: currentLoc?.latitude,
+          locationLng: currentLoc?.longitude,
+          locationAddress: resolvedAddress || null,
+          locationVillage: resolvedGeo?.village || null,
+          locationDistrict: resolvedGeo?.district || null,
+          locationCity: resolvedGeo?.city || null,
+          locationProvince: resolvedGeo?.province || null,
+          locationCountry: resolvedGeo?.country || null,
+          items: finalItems.map(fi => ({
+            itemVersionId: fi.itemVersionId || null,
+            name: fi.name,
+            category: fi.category,
+            isGood: fi.isGood,
+            severity: fi.severity || null,
+            notes: fi.catatan || fi.notes || null
+          })),
+          idempotencyKey: idempotencyKeyRef.current
+        });
+        response = { data: finalizedRes };
+      } else {
+        // Helper untuk submit legacy dengan timeout tinggi (90s)
+        const executeSubmit = async () => {
+          return await axios.post(`${API_URL}/api/handovers`, formData, {
+            headers: {
+              ...authHeaders
+            },
+            timeout: 90000,
+          });
+        };
+
+        try {
           response = await executeSubmit();
-        } else {
-          throw firstErr;
+        } catch (firstErr) {
+          const isNetworkOrTimeout = !firstErr.response || firstErr.code === 'ECONNABORTED' || (firstErr.message && firstErr.message.includes('Network Error'));
+          if (isNetworkOrTimeout) {
+            console.warn('[HandoverForm] Pengiriman pertama terkena masalah jaringan/timeout, mencoba ulang secara otomatis...');
+            await new Promise(r => setTimeout(r, 1200));
+            response = await executeSubmit();
+          } else {
+            throw firstErr;
+          }
         }
       }
 
@@ -1006,7 +1186,12 @@ export default function HandoverFormScreen({ route, navigation }) {
             </View>
           )}
 
-          <Text style={tw`text-gray-800 font-bold text-base mb-4 ${isRusak ? 'text-red-700' : ''}`}>{item.name}</Text>
+          <Text style={tw`text-gray-800 font-bold text-base mb-2 ${isRusak ? 'text-red-700' : ''}`}>{item.name}</Text>
+
+          {item.instruction ? (
+            <Text style={tw`text-gray-500 text-xs mb-3 leading-4`}>{item.instruction}</Text>
+          ) : null}
+
           <View style={tw`flex-row justify-between gap-3`}>
             {/* Tombol BAIK */}
             <TouchableOpacity
@@ -1049,14 +1234,14 @@ export default function HandoverFormScreen({ route, navigation }) {
           </View>
         </View>
 
-        {/* Form Tambahan Jika RUSAK (Langsung Minta Catatan, Severity otomatis dari setting Admin) */}
+        {/* Form Tambahan Jika RUSAK (Langsung Minta Catatan & Wajib Foto Terintegrasi Kamera AI DIIS) */}
         {isRusak && (
           <View style={tw`mt-4 pt-4 border-t border-red-200`}>
             <View style={tw`flex-row items-center mb-3 justify-between`}>
               <Text style={tw`text-xs font-bold text-red-800 uppercase tracking-wider`}>Detail Kerusakan / Catatan:</Text>
             </View>
 
-            <View style={tw`bg-white rounded-xl shadow-sm border border-red-100 p-1 ${item.isLocked ? 'bg-gray-100 border-gray-300' : ''}`}>
+            <View style={tw`bg-white rounded-xl shadow-sm border border-red-100 p-1 mb-4 ${item.isLocked ? 'bg-gray-100 border-gray-300' : ''}`}>
               <TextInput
                 style={[tw`p-3 text-sm font-medium ${item.isLocked ? 'text-gray-600 bg-gray-100' : 'text-gray-800'}`, { minHeight: 80, textAlignVertical: 'top' }]}
                 placeholder="Ketik detail kerusakan di sini... (Opsional)"
@@ -1069,114 +1254,419 @@ export default function HandoverFormScreen({ route, navigation }) {
               />
             </View>
 
-            {/* Wajib Foto Kerusakan */}
-            {item.category === 'A' && (
-              <View style={tw`mt-4 items-start w-full`}>
-                <Text style={tw`text-xs font-bold text-red-800 uppercase tracking-wider mb-2`}>* Foto Kerusakan (Wajib)</Text>
-                <View style={tw`flex-row items-center gap-3 w-full`}>
-                  <View style={tw`relative`}>
-                    <TouchableOpacity
-                      style={tw`w-28 h-28 bg-slate-50 rounded-2xl border-2 ${photos[`item_${originalIdx}`] ? 'border-green-500 shadow-md' : 'border-dashed border-red-300'} justify-center items-center overflow-hidden`}
-                      onPress={() => {
-                        if (photos[`item_${originalIdx}`]) {
-                          setPhotoViewerState({
-                            uri: photos[`item_${originalIdx}`].uri,
-                            title: item.name,
-                            reporter: photos[`item_${originalIdx}`].photographerName || item.reporterName || amt1 || user?.name || 'AMT',
-                            timestamp: photos[`item_${originalIdx}`].timestampStr || 'Inspeksi Sebelumnya',
-                            locStr: photos[`item_${originalIdx}`].locStr,
-                            addressStr: photos[`item_${originalIdx}`].addressStr,
-                            isInherited: photos[`item_${originalIdx}`].isInherited || item.isLocked,
-                            canRetake: !item.isLocked,
-                            photoKey: `item_${originalIdx}`,
-                          });
-                          return;
-                        }
-                        openCameraFor(`item_${originalIdx}`);
-                      }}
-                    >
-                      {photos[`item_${originalIdx}`] ? (
-                        <>
-                          <Image source={{ uri: photos[`item_${originalIdx}`].uri, headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} }} style={tw`w-full h-full`} resizeMode="cover" />
-                          <View style={tw`absolute inset-0 bg-black/25 justify-center items-center`}>
-                            <View style={tw`bg-black/60 px-2.5 py-1 rounded-full flex-row items-center border border-white/20`}>
-                              <Ionicons name="eye-outline" size={13} color="white" style={tw`mr-1`} />
-                              <Text style={tw`text-white text-[10px] font-bold`}>Lihat</Text>
-                            </View>
-                          </View>
-                        </>
-                      ) : (
-                        <>
-                          <Ionicons name="camera" size={32} color="#DC2626" />
-                          <Text style={tw`text-xs text-red-600 mt-2 font-bold`}>Ambil Foto</Text>
-                        </>
-                      )}
-                    </TouchableOpacity>
+            {/* Wajib Foto Kerusakan (Terintegrasi Kamera AI DIIS atau Fallback Kamera Legacy) */}
+            {(() => {
+              const isDiisItem = Boolean(diisSession?.id && item.itemVersionId);
+              const latestDiisEv = isDiisItem
+                ? (diisSession.evidences || []).find(e => e.itemVersionId === item.itemVersionId && e.isActive) || null
+                : null;
+              const diisStatusKey = latestDiisEv?.validationStatus || 'WAIT_UPLOAD';
+              const diisColor = getEvidenceStatusColors(diisStatusKey, latestDiisEv?.inspectionFinding);
+              const sessionItemObj = isDiisItem
+                ? (diisSession.sessionItems || []).find(si => si.itemVersionId === item.itemVersionId)
+                : null;
+              const itemVerObj = sessionItemObj?.itemVersion || {
+                id: item.itemVersionId,
+                name: item.name,
+                instruction: item.instruction,
+                aiValidationEnabled: item.aiValidationEnabled ?? true,
+                photoRequirements: item.photoRequirements || []
+              };
+              const openItemCamera = () => {
+                if (isDiisItem) {
+                  setDiisCameraTarget({
+                    itemIndex: originalIdx,
+                    itemVersion: itemVerObj,
+                    photoRequirement: itemVerObj.photoRequirements?.[0] || null,
+                    existingEvidence: latestDiisEv
+                  });
+                  return;
+                }
+                if (photos[`item_${originalIdx}`]) {
+                  setPhotoViewerState({
+                    uri: photos[`item_${originalIdx}`].uri,
+                    title: item.name,
+                    reporter: photos[`item_${originalIdx}`].photographerName || item.reporterName || amt1 || user?.name || 'AMT',
+                    timestamp: photos[`item_${originalIdx}`].timestampStr || 'Inspeksi Sebelumnya',
+                    locStr: photos[`item_${originalIdx}`].locStr,
+                    addressStr: photos[`item_${originalIdx}`].addressStr,
+                    isInherited: photos[`item_${originalIdx}`].isInherited || item.isLocked,
+                    canRetake: !item.isLocked,
+                    photoKey: `item_${originalIdx}`,
+                  });
+                  return;
+                }
+                openCameraFor(`item_${originalIdx}`);
+              };
+              const hasPhoto = isDiisItem ? Boolean(latestDiisEv) : Boolean(photos[`item_${originalIdx}`]);
 
-                    {photos[`item_${originalIdx}`] && !item.isLocked && !photos[`item_${originalIdx}`].isInherited && (
+              return (
+                <View style={tw`items-start w-full`}>
+                  <Text style={tw`text-xs font-bold text-red-800 uppercase tracking-wider mb-2`}>* Foto Kerusakan (Wajib)</Text>
+                  <View style={tw`flex-row items-center gap-3 w-full`}>
+                    <View style={tw`relative`}>
                       <TouchableOpacity
-                        style={tw`absolute -top-2 -right-2 bg-red-600 rounded-full p-1.5 shadow-md z-10 border-2 border-white`}
-                        onPress={() => {
-                          setPhotos(prev => {
-                            const nextPhotos = { ...prev };
-                            delete nextPhotos[`item_${originalIdx}`];
-                            return nextPhotos;
-                          });
-                        }}
+                        style={tw`w-28 h-28 bg-slate-50 rounded-2xl border-2 ${hasPhoto ? 'border-red-500 shadow-md' : 'border-dashed border-red-300'} justify-center items-center overflow-hidden`}
+                        onPress={openItemCamera}
                       >
-                        <Ionicons name="trash-outline" size={16} color="white" />
+                        {isDiisItem && latestDiisEv ? (
+                          <>
+                            <AuthenticatedEvidenceImage evidenceId={latestDiisEv.id} variant="thumb" style={tw`w-full h-full`} resizeMode="cover" />
+                            <View style={tw`absolute inset-0 bg-black/25 justify-center items-center`}>
+                              <View style={tw`bg-black/60 px-2.5 py-1 rounded-full flex-row items-center border border-white/20`}>
+                                <Ionicons name="camera-outline" size={13} color="white" style={tw`mr-1`} />
+                                <Text style={tw`text-white text-[10px] font-bold`}>Periksa</Text>
+                              </View>
+                            </View>
+                          </>
+                        ) : photos[`item_${originalIdx}`] ? (
+                          <>
+                            <Image source={{ uri: photos[`item_${originalIdx}`].uri, headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} }} style={tw`w-full h-full`} resizeMode="cover" />
+                            <View style={tw`absolute inset-0 bg-black/25 justify-center items-center`}>
+                              <View style={tw`bg-black/60 px-2.5 py-1 rounded-full flex-row items-center border border-white/20`}>
+                                <Ionicons name="eye-outline" size={13} color="white" style={tw`mr-1`} />
+                                <Text style={tw`text-white text-[10px] font-bold`}>Lihat</Text>
+                              </View>
+                            </View>
+                          </>
+                        ) : (
+                          <>
+                            <Ionicons name="camera" size={32} color="#DC2626" />
+                            <Text style={tw`text-xs text-red-600 mt-2 font-bold`}>Ambil Foto</Text>
+                          </>
+                        )}
                       </TouchableOpacity>
-                    )}
-                  </View>
 
-                  {/* Info Card di Samping Foto Kerusakan */}
-                  {photos[`item_${originalIdx}`] ? (
-                    <View style={tw`flex-1 bg-white p-3 rounded-2xl border border-gray-200 shadow-xs justify-center`}>
-                      <View style={tw`flex-row items-center mb-1.5`}>
-                        <Ionicons name="person-circle" size={16} color="#0055A5" style={tw`mr-1.5`} />
-                        <View style={tw`flex-1`}>
-                          <Text style={tw`text-[10px] text-gray-400 font-semibold uppercase tracking-wider`}>Difoto Oleh</Text>
-                          <Text style={tw`text-xs font-black text-gray-800`} numberOfLines={1}>
-                            {photos[`item_${originalIdx}`].photographerName || item.reporterName || amt1 || user?.name || 'AMT'}
+                      {!isDiisItem && photos[`item_${originalIdx}`] && !item.isLocked && !photos[`item_${originalIdx}`].isInherited && (
+                        <TouchableOpacity
+                          style={tw`absolute -top-2 -right-2 bg-red-600 rounded-full p-1.5 shadow-md z-10 border-2 border-white`}
+                          onPress={() => {
+                            setPhotos(prev => {
+                              const nextPhotos = { ...prev };
+                              delete nextPhotos[`item_${originalIdx}`];
+                              return nextPhotos;
+                            });
+                          }}
+                        >
+                          <Ionicons name="trash-outline" size={16} color="white" />
+                        </TouchableOpacity>
+                      )}
+                    </View>
+
+                    {isDiisItem ? (
+                      <View style={tw`flex-1 bg-white p-3 rounded-2xl border border-red-100 shadow-xs justify-center`}>
+                        <View style={[tw`self-start px-2.5 py-0.5 rounded-full border mb-1.5`, { backgroundColor: diisColor.bg, borderColor: diisColor.border }]}>
+                          <Text style={[tw`text-[10px] font-extrabold`, { color: diisColor.text }]}>
+                            {translateEvidenceStatus(diisStatusKey)}
                           </Text>
                         </View>
-                      </View>
-                      <View style={tw`flex-row items-center mb-2`}>
-                        <Ionicons name="time-outline" size={14} color="#6B7280" style={tw`mr-1.5`} />
-                        <Text style={tw`text-[10px] text-gray-500 font-medium`} numberOfLines={1}>
-                          {photos[`item_${originalIdx}`].timestampStr || 'Waktu tercatat'}
+                        <Text style={tw`text-xs text-gray-600 leading-4 mb-2`}>
+                          {latestDiisEv?.rejectionReason
+                            ? latestDiisEv.rejectionReason
+                            : 'Ambil foto fisik kondisi kerusakan/ketidaksesuaian untuk diverifikasi AI Vision.'}
                         </Text>
-                      </View>
-                      <View style={tw`flex-row items-center gap-1.5 flex-wrap`}>
-                        {photos[`item_${originalIdx}`].isInherited ? (
-                          <View style={tw`bg-amber-100/90 px-2 py-0.5 rounded-md self-start border border-amber-200`}>
-                            <Text style={tw`text-[9px] font-bold text-amber-900`}>Foto Inspeksi Sebelumnya</Text>
-                          </View>
-                        ) : (
-                          <View style={tw`bg-green-100/90 px-2 py-0.5 rounded-md self-start border border-green-200`}>
-                            <Text style={tw`text-[9px] font-bold text-green-900`}>Foto Baru</Text>
+                        {latestDiisEv && (
+                          <View style={tw`flex-row items-center gap-1.5 flex-wrap`}>
+                            <TouchableOpacity
+                              style={tw`flex-row items-center bg-red-600 px-2.5 py-1 rounded-md shadow-xs`}
+                              onPress={() => setDiisCameraTarget({
+                                itemIndex: originalIdx,
+                                itemVersion: itemVerObj,
+                                photoRequirement: itemVerObj.photoRequirements?.[0] || null,
+                                existingEvidence: latestDiisEv
+                              })}
+                            >
+                              <Ionicons name="sparkles" size={12} color="white" style={tw`mr-1`} />
+                              <Text style={tw`text-[10px] font-extrabold text-white`}>Periksa AI</Text>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                              style={tw`flex-row items-center bg-gray-100 px-2 py-1 rounded-md border border-gray-200`}
+                              onPress={() => setDiisCameraTarget({
+                                itemIndex: originalIdx,
+                                itemVersion: itemVerObj,
+                                photoRequirement: itemVerObj.photoRequirements?.[0] || null,
+                                existingEvidence: null
+                              })}
+                            >
+                              <Ionicons name="camera-outline" size={12} color="#4B5563" style={tw`mr-1`} />
+                              <Text style={tw`text-[10px] font-bold text-gray-700`}>Foto Ulang</Text>
+                            </TouchableOpacity>
                           </View>
                         )}
+                      </View>
+                    ) : photos[`item_${originalIdx}`] ? (
+                      <View style={tw`flex-1 bg-white p-3 rounded-2xl border border-gray-200 shadow-xs justify-center`}>
+                        <View style={tw`flex-row items-center mb-1.5`}>
+                          <Ionicons name="person-circle" size={16} color="#0055A5" style={tw`mr-1.5`} />
+                          <View style={tw`flex-1`}>
+                            <Text style={tw`text-[10px] text-gray-400 font-semibold uppercase tracking-wider`}>Difoto Oleh</Text>
+                            <Text style={tw`text-xs font-black text-gray-800`} numberOfLines={1}>
+                              {photos[`item_${originalIdx}`].photographerName || item.reporterName || amt1 || user?.name || 'AMT'}
+                            </Text>
+                          </View>
+                        </View>
+                        <View style={tw`flex-row items-center mb-2`}>
+                          <Ionicons name="time-outline" size={14} color="#6B7280" style={tw`mr-1.5`} />
+                          <Text style={tw`text-[10px] text-gray-500 font-medium`} numberOfLines={1}>
+                            {photos[`item_${originalIdx}`].timestampStr || 'Waktu tercatat'}
+                          </Text>
+                        </View>
+                        <View style={tw`flex-row items-center gap-1.5 flex-wrap`}>
+                          {photos[`item_${originalIdx}`].isInherited ? (
+                            <View style={tw`bg-amber-100/90 px-2 py-0.5 rounded-md self-start border border-amber-200`}>
+                              <Text style={tw`text-[9px] font-bold text-amber-900`}>Foto Inspeksi Sebelumnya</Text>
+                            </View>
+                          ) : (
+                            <View style={tw`bg-green-100/90 px-2 py-0.5 rounded-md self-start border border-green-200`}>
+                              <Text style={tw`text-[9px] font-bold text-green-900`}>Foto Baru</Text>
+                            </View>
+                          )}
 
+                          <TouchableOpacity
+                            style={tw`flex-row items-center bg-[#0055A5] px-2.5 py-1 rounded-md shadow-xs`}
+                            onPress={() => setPhotoViewerState({
+                              uri: photos[`item_${originalIdx}`].uri,
+                              title: item.name,
+                              reporter: photos[`item_${originalIdx}`].photographerName || item.reporterName || amt1 || user?.name || 'AMT',
+                              timestamp: photos[`item_${originalIdx}`].timestampStr || 'Inspeksi Sebelumnya',
+                              locStr: photos[`item_${originalIdx}`].locStr,
+                              addressStr: photos[`item_${originalIdx}`].addressStr,
+                              isInherited: photos[`item_${originalIdx}`].isInherited || item.isLocked,
+                              canRetake: !item.isLocked,
+                              photoKey: `item_${originalIdx}`,
+                            })}
+                          >
+                            <Ionicons name="eye" size={12} color="white" style={tw`mr-1`} />
+                            <Text style={tw`text-[10px] font-extrabold text-white`}>Lihat Foto</Text>
+                          </TouchableOpacity>
+
+                          {!item.isLocked && (
+                            <TouchableOpacity
+                              style={tw`flex-row items-center bg-gray-100 px-2 py-1 rounded-md border border-gray-200`}
+                              onPress={() => openCameraFor(`item_${originalIdx}`)}
+                            >
+                              <Ionicons name="camera-outline" size={12} color="#4B5563" style={tw`mr-1`} />
+                              <Text style={tw`text-[10px] font-bold text-gray-700`}>Foto Ulang</Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      </View>
+                    ) : (
+                      <View style={tw`flex-1 pr-2`}>
+                        <Text style={tw`text-xs text-gray-500 leading-4`}>
+                          Ambil foto fisik kondisi kerusakan sebagai bukti lampiran inspeksi resmi.
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                </View>
+              );
+            })()}
+          </View>
+        )}
+
+        {/* Form Tambahan Jika NORMAL / BAIK (Langsung Minta Catatan & Wajib Foto Terintegrasi Kamera AI DIIS) */}
+        {isBaik && (
+          <View style={tw`mt-4 pt-4 border-t border-emerald-200`}>
+            <View style={tw`flex-row items-center mb-3 justify-between`}>
+              <Text style={tw`text-xs font-bold text-emerald-800 uppercase tracking-wider`}>Catatan Kondisi Normal / Baik:</Text>
+            </View>
+
+            <View style={tw`bg-white rounded-xl shadow-sm border border-emerald-100 p-1 mb-4`}>
+              <TextInput
+                style={[tw`p-3 text-sm font-medium text-gray-800`, { minHeight: 80, textAlignVertical: 'top' }]}
+                placeholder="Ketik catatan kondisi normal di sini... (Opsional)"
+                placeholderTextColor="#9CA3AF"
+                value={item.catatan}
+                onChangeText={(text) => updateItemCatatan(originalIdx, text)}
+                multiline
+                maxLength={500}
+              />
+            </View>
+
+            {/* Wajib Foto Kondisi Normal (Terintegrasi Kamera AI DIIS atau Fallback Kamera Legacy) */}
+            {(() => {
+              const isDiisItem = Boolean(diisSession?.id && item.itemVersionId);
+              const latestDiisEv = isDiisItem
+                ? (diisSession.evidences || []).find(e => e.itemVersionId === item.itemVersionId && e.isActive) || null
+                : null;
+              const diisStatusKey = latestDiisEv?.validationStatus || 'WAIT_UPLOAD';
+              const diisColor = getEvidenceStatusColors(diisStatusKey, latestDiisEv?.inspectionFinding);
+              const sessionItemObj = isDiisItem
+                ? (diisSession.sessionItems || []).find(si => si.itemVersionId === item.itemVersionId)
+                : null;
+              const itemVerObj = sessionItemObj?.itemVersion || {
+                id: item.itemVersionId,
+                name: item.name,
+                instruction: item.instruction,
+                aiValidationEnabled: item.aiValidationEnabled ?? true,
+                photoRequirements: item.photoRequirements || []
+              };
+              const openNormalCamera = () => {
+                if (isDiisItem) {
+                  setDiisCameraTarget({
+                    itemIndex: originalIdx,
+                    itemVersion: itemVerObj,
+                    photoRequirement: itemVerObj.photoRequirements?.[0] || null,
+                    existingEvidence: latestDiisEv
+                  });
+                  return;
+                }
+                if (photos[`item_${originalIdx}`]) {
+                  setPhotoViewerState({
+                    uri: photos[`item_${originalIdx}`].uri,
+                    title: item.name,
+                    reporter: photos[`item_${originalIdx}`].photographerName || amt1 || user?.name || 'AMT',
+                    timestamp: photos[`item_${originalIdx}`].timestampStr || 'Waktu tercatat',
+                    locStr: photos[`item_${originalIdx}`].locStr,
+                    addressStr: photos[`item_${originalIdx}`].addressStr,
+                    isInherited: false,
+                    canRetake: true,
+                    photoKey: `item_${originalIdx}`,
+                  });
+                  return;
+                }
+                openCameraFor(`item_${originalIdx}`);
+              };
+              const hasPhoto = isDiisItem ? Boolean(latestDiisEv) : Boolean(photos[`item_${originalIdx}`]);
+
+              return (
+                <View style={tw`items-start w-full`}>
+                  <Text style={tw`text-xs font-bold text-emerald-800 uppercase tracking-wider mb-2`}>
+                    * Foto Kondisi {optionLabels.good} (Wajib)
+                  </Text>
+                  <View style={tw`flex-row items-center gap-3 w-full`}>
+                    <View style={tw`relative`}>
+                      <TouchableOpacity
+                        style={tw`w-28 h-28 bg-emerald-50/40 rounded-2xl border-2 ${hasPhoto ? 'border-emerald-500 shadow-md' : 'border-dashed border-emerald-400'} justify-center items-center overflow-hidden`}
+                        onPress={openNormalCamera}
+                      >
+                        {isDiisItem && latestDiisEv ? (
+                          <>
+                            <AuthenticatedEvidenceImage evidenceId={latestDiisEv.id} variant="thumb" style={tw`w-full h-full`} resizeMode="cover" />
+                            <View style={tw`absolute inset-0 bg-black/25 justify-center items-center`}>
+                              <View style={tw`bg-black/60 px-2.5 py-1 rounded-full flex-row items-center border border-white/20`}>
+                                <Ionicons name="camera-outline" size={13} color="white" style={tw`mr-1`} />
+                                <Text style={tw`text-white text-[10px] font-bold`}>Periksa</Text>
+                              </View>
+                            </View>
+                          </>
+                        ) : photos[`item_${originalIdx}`] ? (
+                          <>
+                            <Image source={{ uri: photos[`item_${originalIdx}`].uri, headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} }} style={tw`w-full h-full`} resizeMode="cover" />
+                            <View style={tw`absolute inset-0 bg-black/25 justify-center items-center`}>
+                              <View style={tw`bg-black/60 px-2.5 py-1 rounded-full flex-row items-center border border-white/20`}>
+                                <Ionicons name="eye-outline" size={13} color="white" style={tw`mr-1`} />
+                                <Text style={tw`text-white text-[10px] font-bold`}>Lihat</Text>
+                              </View>
+                            </View>
+                          </>
+                        ) : (
+                          <>
+                            <Ionicons name="camera" size={32} color="#059669" />
+                            <Text style={tw`text-xs text-emerald-700 mt-2 font-bold`}>Ambil Foto</Text>
+                          </>
+                        )}
+                      </TouchableOpacity>
+
+                      {!isDiisItem && photos[`item_${originalIdx}`] && (
                         <TouchableOpacity
-                          style={tw`flex-row items-center bg-[#0055A5] px-2.5 py-1 rounded-md shadow-xs`}
-                          onPress={() => setPhotoViewerState({
-                            uri: photos[`item_${originalIdx}`].uri,
-                            title: item.name,
-                            reporter: photos[`item_${originalIdx}`].photographerName || item.reporterName || amt1 || user?.name || 'AMT',
-                            timestamp: photos[`item_${originalIdx}`].timestampStr || 'Inspeksi Sebelumnya',
-                            locStr: photos[`item_${originalIdx}`].locStr,
-                            addressStr: photos[`item_${originalIdx}`].addressStr,
-                            isInherited: photos[`item_${originalIdx}`].isInherited || item.isLocked,
-                            canRetake: !item.isLocked,
-                            photoKey: `item_${originalIdx}`,
-                          })}
+                          style={tw`absolute -top-2 -right-2 bg-red-600 rounded-full p-1.5 shadow-md z-10 border-2 border-white`}
+                          onPress={() => {
+                            setPhotos(prev => {
+                              const nextPhotos = { ...prev };
+                              delete nextPhotos[`item_${originalIdx}`];
+                              return nextPhotos;
+                            });
+                          }}
                         >
-                          <Ionicons name="eye" size={12} color="white" style={tw`mr-1`} />
-                          <Text style={tw`text-[10px] font-extrabold text-white`}>Lihat Foto</Text>
+                          <Ionicons name="trash-outline" size={16} color="white" />
                         </TouchableOpacity>
+                      )}
+                    </View>
 
-                        {!item.isLocked && (
+                    {isDiisItem ? (
+                      <View style={tw`flex-1 bg-white p-3 rounded-2xl border border-emerald-100 shadow-xs justify-center`}>
+                        <View style={[tw`self-start px-2.5 py-0.5 rounded-full border mb-1.5`, { backgroundColor: diisColor.bg, borderColor: diisColor.border }]}>
+                          <Text style={[tw`text-[10px] font-extrabold`, { color: diisColor.text }]}>
+                            {translateEvidenceStatus(diisStatusKey)}
+                          </Text>
+                        </View>
+                        <Text style={tw`text-xs text-gray-600 leading-4 mb-2`}>
+                          {latestDiisEv?.rejectionReason
+                            ? latestDiisEv.rejectionReason
+                            : `Ambil foto fisik kondisi ${optionLabels.good.toLowerCase()} sebagai bukti inspeksi tervalidasi AI.`}
+                        </Text>
+                        {latestDiisEv && (
+                          <View style={tw`flex-row items-center gap-1.5 flex-wrap`}>
+                            <TouchableOpacity
+                              style={tw`flex-row items-center bg-emerald-600 px-2.5 py-1 rounded-md shadow-xs`}
+                              onPress={() => setDiisCameraTarget({
+                                itemIndex: originalIdx,
+                                itemVersion: itemVerObj,
+                                photoRequirement: itemVerObj.photoRequirements?.[0] || null,
+                                existingEvidence: latestDiisEv
+                              })}
+                            >
+                              <Ionicons name="sparkles" size={12} color="white" style={tw`mr-1`} />
+                              <Text style={tw`text-[10px] font-extrabold text-white`}>Periksa AI</Text>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                              style={tw`flex-row items-center bg-gray-100 px-2 py-1 rounded-md border border-gray-200`}
+                              onPress={() => setDiisCameraTarget({
+                                itemIndex: originalIdx,
+                                itemVersion: itemVerObj,
+                                photoRequirement: itemVerObj.photoRequirements?.[0] || null,
+                                existingEvidence: null
+                              })}
+                            >
+                              <Ionicons name="camera-outline" size={12} color="#4B5563" style={tw`mr-1`} />
+                              <Text style={tw`text-[10px] font-bold text-gray-700`}>Foto Ulang</Text>
+                            </TouchableOpacity>
+                          </View>
+                        )}
+                      </View>
+                    ) : photos[`item_${originalIdx}`] ? (
+                      <View style={tw`flex-1 bg-white p-3 rounded-2xl border border-emerald-100 shadow-xs justify-center`}>
+                        <View style={tw`flex-row items-center mb-1.5`}>
+                          <Ionicons name="person-circle" size={16} color="#059669" style={tw`mr-1.5`} />
+                          <View style={tw`flex-1`}>
+                            <Text style={tw`text-[10px] text-gray-400 font-semibold uppercase tracking-wider`}>Difoto Oleh</Text>
+                            <Text style={tw`text-xs font-black text-gray-800`} numberOfLines={1}>
+                              {photos[`item_${originalIdx}`].photographerName || amt1 || user?.name || 'AMT'}
+                            </Text>
+                          </View>
+                        </View>
+                        <View style={tw`flex-row items-center mb-2`}>
+                          <Ionicons name="time-outline" size={14} color="#6B7280" style={tw`mr-1.5`} />
+                          <Text style={tw`text-[10px] text-gray-500 font-medium`} numberOfLines={1}>
+                            {photos[`item_${originalIdx}`].timestampStr || 'Waktu tercatat'}
+                          </Text>
+                        </View>
+                        <View style={tw`flex-row items-center gap-1.5 flex-wrap`}>
+                          <View style={tw`bg-emerald-100/90 px-2 py-0.5 rounded-md self-start border border-emerald-200`}>
+                            <Text style={tw`text-[9px] font-bold text-emerald-900`}>Foto Normal</Text>
+                          </View>
+                          <TouchableOpacity
+                            style={tw`flex-row items-center bg-emerald-600 px-2.5 py-1 rounded-md shadow-xs`}
+                            onPress={() => setPhotoViewerState({
+                              uri: photos[`item_${originalIdx}`].uri,
+                              title: item.name,
+                              reporter: photos[`item_${originalIdx}`].photographerName || amt1 || user?.name || 'AMT',
+                              timestamp: photos[`item_${originalIdx}`].timestampStr || 'Waktu tercatat',
+                              locStr: photos[`item_${originalIdx}`].locStr,
+                              addressStr: photos[`item_${originalIdx}`].addressStr,
+                              isInherited: false,
+                              canRetake: true,
+                              photoKey: `item_${originalIdx}`,
+                            })}
+                          >
+                            <Ionicons name="eye" size={12} color="white" style={tw`mr-1`} />
+                            <Text style={tw`text-[10px] font-extrabold text-white`}>Lihat Foto</Text>
+                          </TouchableOpacity>
+
                           <TouchableOpacity
                             style={tw`flex-row items-center bg-gray-100 px-2 py-1 rounded-md border border-gray-200`}
                             onPress={() => openCameraFor(`item_${originalIdx}`)}
@@ -1184,19 +1674,19 @@ export default function HandoverFormScreen({ route, navigation }) {
                             <Ionicons name="camera-outline" size={12} color="#4B5563" style={tw`mr-1`} />
                             <Text style={tw`text-[10px] font-bold text-gray-700`}>Foto Ulang</Text>
                           </TouchableOpacity>
-                        )}
+                        </View>
                       </View>
-                    </View>
-                  ) : (
-                    <View style={tw`flex-1 pr-2`}>
-                      <Text style={tw`text-xs text-gray-500 leading-4`}>
-                        Ambil foto fisik kondisi kerusakan sebagai bukti lampiran inspeksi resmi.
-                      </Text>
-                    </View>
-                  )}
+                    ) : (
+                      <View style={tw`flex-1 pr-2`}>
+                        <Text style={tw`text-xs text-gray-500 leading-4`}>
+                          Ambil foto fisik kondisi {optionLabels.good.toLowerCase()} sebagai bukti lampiran inspeksi resmi tervalidasi AI.
+                        </Text>
+                      </View>
+                    )}
+                  </View>
                 </View>
-              </View>
-            )}
+              );
+            })()}
           </View>
         )}
       </View>
@@ -1231,6 +1721,31 @@ export default function HandoverFormScreen({ route, navigation }) {
           nestedScrollEnabled={true}
           keyboardShouldPersistTaps="handled"
         >
+          {/* DIIS Inspection Progress Banner (Backend-Calculated) */}
+          {diisSession && (
+            <View style={tw`bg-white p-4 rounded-2xl mb-5 border border-purple-200 shadow-sm`}>
+              <View style={tw`flex-row items-center justify-between mb-2`}>
+                <View style={tw`flex-row items-center`}>
+                  <View style={tw`bg-purple-100 p-1.5 rounded-lg mr-2`}>
+                    <Ionicons name="sparkles" size={16} color="#7C3AED" />
+                  </View>
+                  <View>
+                    <Text style={tw`text-xs font-extrabold text-purple-950`}>
+                      DIIS Session {diisSession.sessionCode} • Checklist v{diisSession.checklistVersion?.versionNumber || 1}
+                    </Text>
+                    <Text style={tw`text-[11px] text-gray-500`}>
+                      {diisSession.completedItemsCount || 0}/{diisSession.requiredItemsCount || 0} item selesai • Status: {translateEvidenceStatus(diisSession.status)}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={tw`text-base font-black text-purple-700`}>{diisSession.progressPercent || 0}%</Text>
+              </View>
+              <View style={tw`w-full h-2 bg-purple-100 rounded-full overflow-hidden`}>
+                <View style={[tw`h-full bg-purple-600 rounded-full`, { width: `${Math.min(100, diisSession.progressPercent || 0)}%` }]} />
+              </View>
+            </View>
+          )}
+
           {/* Info Perjalanan */}
           <View style={tw`bg-white p-6 rounded-3xl mb-8 shadow-md border border-gray-100`}>
             <View style={tw`flex-row items-center justify-between mb-5`}>
@@ -2014,6 +2529,41 @@ export default function HandoverFormScreen({ route, navigation }) {
           )}
         </SafeAreaView>
       </Modal>
+
+      <DiisSmartCameraModal
+        visible={!!diisCameraTarget}
+        onClose={() => setDiisCameraTarget(null)}
+        sessionId={diisSession?.id}
+        itemVersion={diisCameraTarget?.itemVersion}
+        photoRequirement={diisCameraTarget?.photoRequirement}
+        existingEvidence={diisCameraTarget?.existingEvidence}
+        location={location}
+        locationAddress={null}
+        onEvidenceUpdated={async (updatedEvidence) => {
+          if (diisSession?.id) {
+            try {
+              const refreshed = await fetchInspectionSession(diisSession.id);
+              setDiisSession(refreshed);
+              if (diisCameraTarget?.itemIndex !== undefined) {
+                const idx = diisCameraTarget.itemIndex;
+                const evToUse = updatedEvidence || (refreshed?.evidences || []).find(e => e.itemVersionId === diisCameraTarget?.itemVersion?.id && e.isActive);
+                if (evToUse?.id) {
+                  setPhotos(prev => ({
+                    ...prev,
+                    [`item_${idx}`]: {
+                      evidenceId: evToUse.id,
+                      uri: `${API_URL}/api/diis/evidences/${evToUse.id}/file`,
+                      photographerName: amt1 || user?.name || 'AMT',
+                      timestampStr: new Date().toLocaleTimeString('id-ID'),
+                      validationStatus: evToUse.validationStatus
+                    }
+                  }));
+                }
+              }
+            } catch (_) {}
+          }
+        }}
+      />
 
     </SafeAreaView>
   );

@@ -621,23 +621,61 @@ export default function AdminDashboardScreen({ navigation }) {
 
             {/* Manajer Checklist Full Width Card */}
             {isAdmin && (
-              <TouchableOpacity
-                style={[tw`w-full p-4 sm:p-5 rounded-[28px] sm:rounded-[32px] border border-white/60 mb-10 flex-row items-center justify-between`, { backgroundColor: 'rgba(255,255,255,0.8)', ...glassStyle, shadowColor: '#00A651', shadowOpacity: 0.1, shadowRadius: 20 }]}
-                onPress={() => navigation.navigate('ChecklistManager')}
-              >
-                <View style={tw`flex-row items-center flex-1 min-w-0 mr-3`}>
-                  <View style={tw`w-12 h-12 sm:w-14 sm:h-14 bg-green-100 rounded-full items-center justify-center mr-3.5 sm:mr-4 shrink-0`}>
-                    <Feather name="check-square" size={24} color="#00A651" />
+              <>
+                <TouchableOpacity
+                  style={[tw`w-full p-4 sm:p-5 rounded-[28px] sm:rounded-[32px] border border-white/60 mb-4 flex-row items-center justify-between`, { backgroundColor: 'rgba(255,255,255,0.8)', ...glassStyle, shadowColor: '#00A651', shadowOpacity: 0.1, shadowRadius: 20 }]}
+                  onPress={() => navigation.navigate('ChecklistManager')}
+                >
+                  <View style={tw`flex-row items-center flex-1 min-w-0 mr-3`}>
+                    <View style={tw`w-12 h-12 sm:w-14 sm:h-14 bg-green-100 rounded-full items-center justify-center mr-3.5 sm:mr-4 shrink-0`}>
+                      <Feather name="check-square" size={24} color="#00A651" />
+                    </View>
+                    <View style={tw`flex-1 min-w-0 justify-center py-0.5`}>
+                      <Text style={tw`text-lg sm:text-2xl font-black text-gray-800 tracking-tight leading-tight`} numberOfLines={1}>Manajer Checklist</Text>
+                      <Text style={tw`text-[10px] sm:text-xs text-green-600 font-black uppercase tracking-wider mt-1 leading-normal`} numberOfLines={1} ellipsizeMode="tail">Konfigurasi Pertanyaan Inspeksi</Text>
+                    </View>
                   </View>
-                  <View style={tw`flex-1 min-w-0 justify-center py-0.5`}>
-                    <Text style={tw`text-lg sm:text-2xl font-black text-gray-800 tracking-tight leading-tight`} numberOfLines={1}>Manajer Checklist</Text>
-                    <Text style={tw`text-[10px] sm:text-xs text-green-600 font-black uppercase tracking-wider mt-1 leading-normal`} numberOfLines={1} ellipsizeMode="tail">Konfigurasi Pertanyaan Inspeksi</Text>
+                  <View style={tw`w-9 h-9 sm:w-10 sm:h-10 bg-green-50 rounded-full items-center justify-center shrink-0`}>
+                    <Feather name="chevron-right" size={20} color="#00A651" />
                   </View>
-                </View>
-                <View style={tw`w-9 h-9 sm:w-10 sm:h-10 bg-green-50 rounded-full items-center justify-center shrink-0`}>
-                  <Feather name="chevron-right" size={20} color="#00A651" />
-                </View>
-              </TouchableOpacity>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[tw`w-full p-4 sm:p-5 rounded-[28px] sm:rounded-[32px] border border-purple-200 mb-4 flex-row items-center justify-between`, { backgroundColor: 'rgba(255,255,255,0.85)', ...glassStyle, shadowColor: '#7C3AED', shadowOpacity: 0.12, shadowRadius: 20 }]}
+                  onPress={() => navigation.navigate('DiisChecklistStudio')}
+                >
+                  <View style={tw`flex-row items-center flex-1 min-w-0 mr-3`}>
+                    <View style={tw`w-12 h-12 sm:w-14 sm:h-14 bg-purple-100 rounded-full items-center justify-center mr-3.5 sm:mr-4 shrink-0`}>
+                      <Ionicons name="sparkles" size={24} color="#7C3AED" />
+                    </View>
+                    <View style={tw`flex-1 min-w-0 justify-center py-0.5`}>
+                      <Text style={tw`text-lg sm:text-2xl font-black text-gray-800 tracking-tight leading-tight`} numberOfLines={1}>DIIS Checklist Studio</Text>
+                      <Text style={tw`text-[10px] sm:text-xs text-purple-700 font-black uppercase tracking-wider mt-1 leading-normal`} numberOfLines={1} ellipsizeMode="tail">Versioning, Kriteria AI & Smart Generator</Text>
+                    </View>
+                  </View>
+                  <View style={tw`w-9 h-9 sm:w-10 sm:h-10 bg-purple-50 rounded-full items-center justify-center shrink-0`}>
+                    <Feather name="chevron-right" size={20} color="#7C3AED" />
+                  </View>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[tw`w-full p-4 sm:p-5 rounded-[28px] sm:rounded-[32px] border border-indigo-200 mb-10 flex-row items-center justify-between`, { backgroundColor: 'rgba(255,255,255,0.85)', ...glassStyle, shadowColor: '#4F46E5', shadowOpacity: 0.12, shadowRadius: 20 }]}
+                  onPress={() => navigation.navigate('DiisAnalytics')}
+                >
+                  <View style={tw`flex-row items-center flex-1 min-w-0 mr-3`}>
+                    <View style={tw`w-12 h-12 sm:w-14 sm:h-14 bg-indigo-100 rounded-full items-center justify-center mr-3.5 sm:mr-4 shrink-0`}>
+                      <Ionicons name="analytics" size={24} color="#4F46E5" />
+                    </View>
+                    <View style={tw`flex-1 min-w-0 justify-center py-0.5`}>
+                      <Text style={tw`text-lg sm:text-2xl font-black text-gray-800 tracking-tight leading-tight`} numberOfLines={1}>AI Inspection Analytics</Text>
+                      <Text style={tw`text-[10px] sm:text-xs text-indigo-700 font-black uppercase tracking-wider mt-1 leading-normal`} numberOfLines={1} ellipsizeMode="tail">Metrik Validasi AI, Retake & Provider</Text>
+                    </View>
+                  </View>
+                  <View style={tw`w-9 h-9 sm:w-10 sm:h-10 bg-indigo-50 rounded-full items-center justify-center shrink-0`}>
+                    <Feather name="chevron-right" size={20} color="#4F46E5" />
+                  </View>
+                </TouchableOpacity>
+              </>
             )}
 
 

@@ -49,6 +49,7 @@ const vehicleSchema = Joi.object({
   jenisKendaraan: Joi.string().allow(null, ''),
   kapasitas: Joi.number().integer().allow(null),
   brand: Joi.string().allow(null, ''),
+  sealNumber: Joi.string().trim().max(100).allow(null, ''),
   status: Joi.string().valid('Active', 'Maintenance', 'READY_TO_START', 'DIBLOKIR').default('READY_TO_START')
 });
 
@@ -63,7 +64,19 @@ const userManageSchema = Joi.object({
 const checklistItemSchema = Joi.object({
   name: Joi.string().trim().required(),
   category: Joi.string().trim().required(),
-  severity: Joi.string().valid('Major', 'Minor', '-').allow(null, '').default('Minor')
+  severity: Joi.string().valid('Major', 'Minor', '-').allow(null, '').default('Minor'),
+  description: Joi.string().trim().max(2000).allow(null, ''),
+  instruction: Joi.string().trim().max(2000).allow(null, ''),
+  sortOrder: Joi.number().integer().min(0).default(0),
+  isActive: Joi.boolean().default(true),
+  isArchived: Joi.boolean().default(false),
+  photoRequired: Joi.boolean().default(false),
+  photoCount: Joi.number().integer().min(1).max(10).default(1),
+  requiredAngle: Joi.string().trim().max(150).allow(null, ''),
+  photoCriteria: Joi.string().trim().max(2000).allow(null, ''),
+  aiValidationEnabled: Joi.boolean().default(false),
+  appliesToType: Joi.string().valid('ALL', 'mulai', 'akhiri').default('ALL'),
+  vehicleType: Joi.string().trim().max(100).allow(null, '')
 });
 
 const createSosSchema = Joi.object({

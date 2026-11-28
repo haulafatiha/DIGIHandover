@@ -3,11 +3,16 @@ const router = express.Router();
 const prisma = require('../config/prisma');
 const { authenticateToken, authorizeRole } = require('../middleware/auth');
 const { checklistItemSchema } = require('../validators/schemas');
+const { syncLegacyItemToBaselineVersion } = require('../services/checklistVersionService');
 
-// 1. GET All Checklists
-router.get('/', authenticateToken, async (req, res) => {
+// 1. GET All Checklists (mendukung filter activeOnly, category, appliesToType, vehicleType)
+router.get('/', async (req, res) => {
   try {
-    const items = await prisma.checklistItem.findMany({ orderBy: { createdAt: 'asc' } });
+    const includeArchived = req.query.includeArchived === 'true';
+    const items = await prisma.checklistItem.findMany({
+      where: includeArchived ? {} : { isArchived: false },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }]
+    });
     res.json(items);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -19,7 +24,6 @@ router.post('/', authenticateToken, authorizeRole(['ADMIN', 'SUPER_ADMIN']), asy
   try {
     const { error, value } = checklistItemSchema.validate(req.body);
     if (error) return res.status(400).json({ error: error.details[0].message });
-    const { name, category, severity } = value;
 
     // Auto-generate sequential ID CHK-xx
     const lastItem = await prisma.checklistItem.findFirst({
@@ -34,8 +38,14 @@ router.post('/', authenticateToken, authorizeRole(['ADMIN', 'SUPER_ADMIN']), asy
     const id = `CHK-${String(nextNum).padStart(2, '0')}`;
 
     const newItem = await prisma.checklistItem.create({
-      data: { id, name, category, severity: category === 'B' ? '-' : (severity || 'Minor') }
+      data: {
+        id,
+        ...value,
+        severity: value.category === 'B' ? '-' : (value.severity || 'Minor')
+      }
     });
+
+    await syncLegacyItemToBaselineVersion(newItem, 'UPSERT', req.user?.id);
     res.status(201).json(newItem);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -47,21 +57,45 @@ router.put('/:id', authenticateToken, authorizeRole(['ADMIN', 'SUPER_ADMIN']), a
   try {
     const { error, value } = checklistItemSchema.validate(req.body);
     if (error) return res.status(400).json({ error: error.details[0].message });
-    const { name, category, severity } = value;
+
     const updated = await prisma.checklistItem.update({
       where: { id: req.params.id },
-      data: { name, category, severity: category === 'B' ? '-' : (severity || 'Minor') }
+      data: {
+        ...value,
+        severity: value.category === 'B' ? '-' : (value.severity || 'Minor')
+      }
     });
+
+    await syncLegacyItemToBaselineVersion(updated, 'UPSERT', req.user?.id);
     res.json(updated);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
 });
 
-// 4. DELETE Checklist Item (A4: Admin only)
+// 4. PATCH Archive / Toggle Active Checklist Item (Admin only)
+router.patch('/:id/archive', authenticateToken, authorizeRole(['ADMIN', 'SUPER_ADMIN']), async (req, res) => {
+  try {
+    const archived = req.body?.isArchived !== undefined ? Boolean(req.body.isArchived) : true;
+    const updated = await prisma.checklistItem.update({
+      where: { id: req.params.id },
+      data: {
+        isArchived: archived,
+        isActive: archived ? false : true
+      }
+    });
+    await syncLegacyItemToBaselineVersion(updated, 'UPSERT', req.user?.id);
+    res.json({ success: true, item: updated });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// 5. DELETE Checklist Item (A4: Admin only)
 router.delete('/:id', authenticateToken, authorizeRole(['ADMIN', 'SUPER_ADMIN']), async (req, res) => {
   try {
-    await prisma.checklistItem.delete({ where: { id: req.params.id } });
+    const deleted = await prisma.checklistItem.delete({ where: { id: req.params.id } });
+    await syncLegacyItemToBaselineVersion(deleted, 'DELETE', req.user?.id);
     res.json({ success: true, message: 'Item checklist berhasil dihapus' });
   } catch (error) {
     res.status(500).json({ error: error.message });

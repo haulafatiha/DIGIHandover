@@ -139,6 +139,7 @@ const passwordResetRoutes = require('./src/routes/passwordReset');
 const auditLogRoutes = require('./src/routes/auditLogs');
 const locationRoutes = require('./src/routes/location');
 const sosRoutes = require('./src/routes/sos');
+const diisRoutes = require('./src/routes/diis');
 
 // Mount Modular Routes
 app.use('/api/auth', authRoutes);
@@ -155,6 +156,7 @@ app.use('/api/issues', issueRoutes);
 app.use('/api/amt-issues', amtIssueRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/sos', sosRoutes);
+app.use('/api/diis', diisRoutes);
 
 // Global Error Handler Middleware
 app.use(errorHandler);
@@ -166,6 +168,18 @@ if (process.env.NODE_ENV !== 'test') {
     logger.info(`Backend server running on port ${PORT} (0.0.0.0)`);
     console.log(`Backend server running on port ${PORT} (0.0.0.0)`);
   });
+
+  const { closeQueue } = require('./src/services/inspectionQueueService');
+  const gracefulShutdown = async () => {
+    await closeQueue().catch(() => {});
+    if (server && typeof server.close === 'function') {
+      server.close(() => process.exit(0));
+    } else {
+      process.exit(0);
+    }
+  };
+  process.on('SIGINT', gracefulShutdown);
+  process.on('SIGTERM', gracefulShutdown);
 }
 
 module.exports = app;

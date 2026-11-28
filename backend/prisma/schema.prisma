@@ -9,69 +9,95 @@ datasource db {
 }
 
 model ChecklistItem {
-  id        String   @id @default(cuid())
-  category  String
-  name      String
-  severity  String   @default("Minor")
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id                  String   @id @default(cuid())
+  category            String
+  name                String
+  severity            String   @default("Minor")
+  description         String?  @db.Text
+  instruction         String?  @db.Text
+  sortOrder           Int      @default(0)
+  isActive            Boolean  @default(true)
+  isArchived          Boolean  @default(false)
+  photoRequired       Boolean  @default(false)
+  photoCount          Int      @default(1)
+  requiredAngle       String?  @db.VarChar(150)
+  photoCriteria       String?  @db.Text
+  aiValidationEnabled Boolean  @default(false)
+  appliesToType       String   @default("ALL") @db.VarChar(20)
+  vehicleType         String?  @db.VarChar(100)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   @@map("checklistitem")
 }
 
 model Handover {
-  id          String   @id @default(cuid())
-  handoverNo  String?  @db.VarChar(50)
-  noPolisi    String   @db.VarChar(50)
-  shift       String
-  status      String   @db.VarChar(50)
-  type        String   @default("mulai")
-  locationLat Float?
-  locationLng Float?
-  locationAddress  String?  @db.Text
-  locationVillage  String?  @db.VarChar(100)
-  locationDistrict String?  @db.VarChar(100)
-  locationCity     String?  @db.VarChar(100)
-  locationProvince String?  @db.VarChar(100)
-  locationCountry  String?  @db.VarChar(100)
-  amt1        String?  @db.VarChar(100)
-  amt2        String?  @db.VarChar(100)
-  timestamp   DateTime @default(now())
-  notes       String?  @db.Text
-  userId      String
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id                  String   @id @default(cuid())
+  handoverNo          String?  @db.VarChar(50)
+  noPolisi            String   @db.VarChar(50)
+  shift               String
+  status              String   @db.VarChar(50)
+  type                String   @default("mulai")
+  locationLat         Float?
+  locationLng         Float?
+  locationAddress     String?  @db.Text
+  locationVillage     String?  @db.VarChar(100)
+  locationDistrict    String?  @db.VarChar(100)
+  locationCity        String?  @db.VarChar(100)
+  locationProvince    String?  @db.VarChar(100)
+  locationCountry     String?  @db.VarChar(100)
+  amt1                String?  @db.VarChar(100)
+  amt2                String?  @db.VarChar(100)
+  timestamp           DateTime @default(now())
+  notes               String?  @db.Text
+  userId              String
+  checklistVersionId  String?  @db.VarChar(64)
+  checklistVersionNo  Int?
+  inspectionSessionId String?  @db.VarChar(64)
+  aiValidationSummary Json?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
-  user   User           @relation(fields: [userId], references: [id])
-  items  HandoverItem[]
-  photos Photo[]
-  issue  Issue?
-  amtIssues AmtIssue[]
+  user                  User                   @relation(fields: [userId], references: [id])
+  checklistVersion      ChecklistVersion?      @relation(fields: [checklistVersionId], references: [id], onDelete: SetNull)
+  inspectionSession     InspectionSession?
+  items                 HandoverItem[]
+  photos                Photo[]
+  evidences             InspectionEvidence[]
+  issue                 Issue?
+  amtIssues             AmtIssue[]
   emailNotificationLogs EmailNotificationLog[]
-  sosAlerts SosAlert[]
+  sosAlerts             SosAlert[]
 
   @@index([userId], map: "Handover_userId_fkey")
+  @@index([checklistVersionId])
+  @@index([inspectionSessionId])
   @@index([createdAt, status, noPolisi])
   @@map("handover")
 }
 
 model HandoverItem {
-  id         String  @id @default(cuid())
-  category   String
-  name       String
-  isGood     Boolean
-  handoverId String
-  severity   String?
-  notes      String?
+  id                     String  @id @default(cuid())
+  category               String
+  name                   String
+  isGood                 Boolean
+  handoverId             String
+  severity               String?
+  notes                  String?
+  checklistItemVersionId String? @db.VarChar(64)
+  aiValidationStatus     String? @db.VarChar(30)
+  aiInspectionFinding    String? @db.VarChar(30)
+  aiFindingSummary       String? @db.Text
 
-  repairNote     String?
-  repairPhotoUrl String?
-  isRepaired     Boolean @default(false)
+  repairNote         String?
+  repairPhotoUrl     String?
+  isRepaired         Boolean @default(false)
   adminRejectionNote String?
 
   handover Handover @relation(fields: [handoverId], references: [id], onDelete: Cascade)
 
   @@index([handoverId], map: "HandoverItem_handoverId_fkey")
+  @@index([checklistItemVersionId])
   @@map("handoveritem")
 }
 
@@ -116,17 +142,21 @@ model AmtIssue {
 }
 
 model Photo {
-  id           String @id @default(cuid())
-  type         String
-  url          String
-  thumbnailUrl String?
-  previewUrl   String?
-  originalSize Int?
-  handoverId   String
+  id             String  @id @default(cuid())
+  type           String
+  url            String
+  thumbnailUrl   String?
+  previewUrl     String?
+  originalSize   Int?
+  handoverId     String
+  evidenceId     String? @db.VarChar(64)
+  sha256Hash     String? @db.VarChar(64)
+  perceptualHash String? @db.VarChar(64)
 
   handover Handover @relation(fields: [handoverId], references: [id], onDelete: Cascade)
 
   @@index([handoverId], map: "Photo_handoverId_fkey")
+  @@index([evidenceId])
   @@map("photo")
 }
 
@@ -156,24 +186,30 @@ model User {
   sosReports                 SosAlert[]             @relation("UserSosReports")
   sosAcknowledged            SosAlert[]             @relation("UserSosAcknowledged")
   sosResolved                SosAlert[]             @relation("UserSosResolved")
+  inspectionSessions         InspectionSession[]
+  inspectionEvidences        InspectionEvidence[]
 
   @@map("user")
 }
 
 model Vehicle {
-  id             String   @id @default(cuid())
-  noPolisi       String   @unique(map: "Vehicle_noPolisi_key")
-  barcode        String   @unique(map: "Vehicle_barcode_key")
-  jenisKendaraan String?
-  kapasitas      Int?
-  brand          String?
+  id                  String   @id @default(cuid())
+  noPolisi            String   @unique(map: "Vehicle_noPolisi_key")
+  barcode             String   @unique(map: "Vehicle_barcode_key")
+  jenisKendaraan      String?
+  kapasitas           Int?
+  brand               String?
+  sealNumber          String?  @db.VarChar(100)
   status              String   @default("READY_TO_START")
   isManualMaintenance Boolean  @default(false)
   maintenanceReason   String?  @db.Text
   createdAt           DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  updatedAt           DateTime @updatedAt
 
-  sosAlerts SosAlert[]
+  sosAlerts          SosAlert[]
+  inspectionSessions InspectionSession[]
+  evidences          InspectionEvidence[]
+  comparisons        BeforeAfterComparison[]
 
   @@map("vehicle")
 }
@@ -329,4 +365,358 @@ model SosAttachment {
   @@index([sosId])
   @@map("sos_attachment")
 }
+
+// ============================================================================
+// DIGIHandover Intelligent Inspection System (DIIS) Models
+// ============================================================================
+
+model ChecklistCategory {
+  id                   String   @id @default(cuid())
+  code                 String   @unique @db.VarChar(30)
+  name                 String   @db.VarChar(120)
+  description          String?  @db.Text
+  affectsVehicleStatus Boolean  @default(true)
+  sortOrder            Int      @default(0)
+  isActive             Boolean  @default(true)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@index([isActive, sortOrder])
+  @@map("checklist_category")
+}
+
+model ChecklistTemplate {
+  id              String   @id @default(cuid())
+  code            String   @unique @db.VarChar(64)
+  name            String   @db.VarChar(180)
+  description     String?  @db.Text
+  vehicleType     String?  @db.VarChar(100)
+  appliesToType   String   @default("ALL") @db.VarChar(20)
+  isActive        Boolean  @default(true)
+  isArchived      Boolean  @default(false)
+  activeVersionId String?  @db.VarChar(64)
+  createdById     String?  @db.VarChar(64)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  versions ChecklistVersion[]
+
+  @@index([isActive, isArchived])
+  @@index([vehicleType, appliesToType])
+  @@map("checklist_template")
+}
+
+model ChecklistVersion {
+  id            String    @id @default(cuid())
+  templateId    String    @db.VarChar(64)
+  versionNumber Int
+  status        String    @default("DRAFT") @db.VarChar(20) // DRAFT | PUBLISHED | ARCHIVED
+  title         String?   @db.VarChar(200)
+  notes         String?   @db.Text
+  publishedAt   DateTime?
+  publishedById String?   @db.VarChar(64)
+  archivedAt    DateTime?
+  createdById   String?   @db.VarChar(64)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  template           ChecklistTemplate      @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  items              ChecklistItemVersion[]
+  inspectionSessions InspectionSession[]
+  handovers          Handover[]
+
+  @@unique([templateId, versionNumber])
+  @@index([status, publishedAt])
+  @@map("checklist_version")
+}
+
+model ChecklistItemVersion {
+  id                    String   @id @default(cuid())
+  versionId             String   @db.VarChar(64)
+  legacyChecklistItemId String?  @db.VarChar(64)
+  code                  String   @db.VarChar(64)
+  category              String   @db.VarChar(30)
+  name                  String   @db.VarChar(200)
+  description           String?  @db.Text
+  severity              String   @default("Minor") @db.VarChar(20)
+  sortOrder             Int      @default(0)
+  instruction           String?  @db.Text
+  appliesToType         String   @default("ALL") @db.VarChar(20) // ALL | mulai | akhiri
+  vehicleType           String?  @db.VarChar(100)
+  itemKind              String   @default("CHECKLIST_ITEM") @db.VarChar(30) // CHECKLIST_ITEM | OVERVIEW_PHOTO
+  isRequired            Boolean  @default(true)
+  isActive              Boolean  @default(true)
+  aiValidationEnabled   Boolean  @default(false)
+  maxRetries            Int      @default(3)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  version           ChecklistVersion            @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  criteria          ChecklistCriterion[]
+  photoRequirements ChecklistPhotoRequirement[]
+  sessionItems      InspectionSessionItem[]
+  evidences         InspectionEvidence[]
+
+  @@index([versionId, sortOrder])
+  @@index([legacyChecklistItemId])
+  @@index([category, isActive])
+  @@map("checklist_item_version")
+}
+
+model ChecklistCriterion {
+  id                   String   @id @default(cuid())
+  itemVersionId        String   @db.VarChar(64)
+  name                 String   @db.VarChar(180)
+  description          String?  @db.Text
+  validationType       String   @default("VISUAL") @db.VarChar(30) // VISUAL | OCR | DATABASE_MATCH | MEASUREMENT
+  photoInstruction     String?  @db.Text
+  requiredObjects      Json?
+  requiredVisibleParts Json?
+  qualityStandards     Json?
+  ocrRules             Json?
+  matchField           String?  @db.VarChar(100)
+  expectedValue        String?  @db.VarChar(255)
+  isRequired           Boolean  @default(true)
+  confidenceThreshold  Float    @default(0.75)
+  sortOrder            Int      @default(0)
+  isActive             Boolean  @default(true)
+  isArchived           Boolean  @default(false)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  itemVersion ChecklistItemVersion @relation(fields: [itemVersionId], references: [id], onDelete: Cascade)
+
+  @@index([itemVersionId, sortOrder])
+  @@index([validationType, isActive])
+  @@map("checklist_criterion")
+}
+
+model ChecklistPhotoRequirement {
+  id                    String   @id @default(cuid())
+  itemVersionId         String   @db.VarChar(64)
+  label                 String   @db.VarChar(150)
+  requiredAngle         String?  @db.VarChar(150)
+  instruction           String?  @db.Text
+  minPhotos             Int      @default(1)
+  maxPhotos             Int      @default(1)
+  cameraOnly            Boolean  @default(true)
+  requireWhenDamagedOnly Boolean @default(false)
+  isRequired            Boolean  @default(true)
+  sortOrder             Int      @default(0)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  itemVersion ChecklistItemVersion @relation(fields: [itemVersionId], references: [id], onDelete: Cascade)
+  evidences   InspectionEvidence[]
+
+  @@index([itemVersionId, sortOrder])
+  @@map("checklist_photo_requirement")
+}
+
+model InspectionSession {
+  id                  String    @id @default(cuid())
+  sessionCode         String    @unique @db.VarChar(50)
+  userId              String    @db.VarChar(64)
+  vehicleId           String    @db.VarChar(64)
+  noPolisi            String    @db.VarChar(50)
+  handoverId          String?   @unique @db.VarChar(64)
+  checklistVersionId  String    @db.VarChar(64)
+  checklistSnapshot   Json
+  processType         String    @default("mulai") @db.VarChar(20)
+  scanTokenHash       String?   @db.VarChar(128)
+  idempotencyKey      String?   @unique @db.VarChar(128)
+  status              String    @default("PENDING") @db.VarChar(30)
+  progressPercent     Int       @default(0)
+  requiredItemsCount  Int       @default(0)
+  completedItemsCount Int       @default(0)
+  rejectedItemsCount  Int       @default(0)
+  pendingItemsCount   Int       @default(0)
+  startedAt           DateTime  @default(now())
+  finalizedAt         DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  user             User                    @relation(fields: [userId], references: [id])
+  vehicle          Vehicle                 @relation(fields: [vehicleId], references: [id])
+  handover         Handover?               @relation(fields: [handoverId], references: [id], onDelete: SetNull)
+  checklistVersion ChecklistVersion        @relation(fields: [checklistVersionId], references: [id])
+  sessionItems     InspectionSessionItem[]
+  evidences        InspectionEvidence[]
+
+  @@index([userId, status])
+  @@index([vehicleId, status])
+  @@index([noPolisi, processType])
+  @@index([checklistVersionId])
+  @@map("inspection_session")
+}
+
+model InspectionSessionItem {
+  id             String   @id @default(cuid())
+  sessionId      String   @db.VarChar(64)
+  itemVersionId  String   @db.VarChar(64)
+  itemCode       String   @db.VarChar(64)
+  category       String   @db.VarChar(30)
+  name           String   @db.VarChar(200)
+  severity       String?  @db.VarChar(20)
+  isGood         Boolean?
+  notes          String?  @db.Text
+  status         String   @default("PENDING") @db.VarChar(30) // PENDING | EVIDENCE_REQUIRED | PROCESSING | VALID | INVALID | RETAKE_REQUIRED | AI_ERROR | COMPLETED
+  retakeCount    Int      @default(0)
+  findingSummary String?  @db.Text
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  session     InspectionSession    @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  itemVersion ChecklistItemVersion @relation(fields: [itemVersionId], references: [id])
+  evidences   InspectionEvidence[]
+
+  @@unique([sessionId, itemVersionId])
+  @@index([sessionId, status])
+  @@map("inspection_session_item")
+}
+
+model InspectionEvidence {
+  id                     String    @id @default(cuid())
+  sessionId              String    @db.VarChar(64)
+  sessionItemId          String?   @db.VarChar(64)
+  itemVersionId          String    @db.VarChar(64)
+  photoRequirementId     String?   @db.VarChar(64)
+  handoverId             String?   @db.VarChar(64)
+  photoId                String?   @db.VarChar(64)
+  userId                 String    @db.VarChar(64)
+  vehicleId              String    @db.VarChar(64)
+  noPolisi               String    @db.VarChar(50)
+  partName               String    @db.VarChar(150)
+  angle                  String?   @db.VarChar(150)
+  originalFileKey        String    @db.VarChar(255)
+  previewFileKey         String?   @db.VarChar(255)
+  thumbFileKey           String?   @db.VarChar(255)
+  mimeType               String    @default("image/webp") @db.VarChar(50)
+  originalMimeType       String?   @db.VarChar(50)
+  originalSizeBytes      Int
+  sha256Hash             String    @db.VarChar(64)
+  perceptualHash         String?   @db.VarChar(64)
+  isDuplicateSuspect     Boolean   @default(false)
+  duplicateOfEvidenceId  String?   @db.VarChar(64)
+  captureTimestamp       DateTime?
+  serverUploadTimestamp  DateTime  @default(now())
+  gpsLat                 Float?
+  gpsLng                 Float?
+  gpsAddress             String?   @db.Text
+  validationStatus       String    @default("PENDING") @db.VarChar(30) // PENDING | PROCESSING | VALID | INVALID | INCOMPLETE | BLUR | UNCERTAIN | AI_ERROR
+  inspectionFinding      String?   @db.VarChar(30) // PASS | FAIL | UNABLE_TO_ASSESS
+  confidence             Float?
+  rejectionReason        String?   @db.Text
+  retakeInstructions     Json?
+  damageIndications      Json?
+  aiProvider             String?   @db.VarChar(60)
+  aiModel                String?   @db.VarChar(100)
+  retryCount             Int       @default(0)
+  supersededByEvidenceId String?   @db.VarChar(64)
+  isActive               Boolean   @default(true)
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  session            InspectionSession          @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  sessionItem        InspectionSessionItem?     @relation(fields: [sessionItemId], references: [id], onDelete: SetNull)
+  itemVersion        ChecklistItemVersion       @relation(fields: [itemVersionId], references: [id])
+  photoRequirement   ChecklistPhotoRequirement? @relation(fields: [photoRequirementId], references: [id], onDelete: SetNull)
+  handover           Handover?                  @relation(fields: [handoverId], references: [id], onDelete: SetNull)
+  user               User                       @relation(fields: [userId], references: [id])
+  vehicle            Vehicle                    @relation(fields: [vehicleId], references: [id])
+  validationResults  AiValidationResult[]
+  validationAttempts ValidationAttempt[]
+  beforeComparisons  BeforeAfterComparison[]    @relation("BeforeEvidence")
+  afterComparisons   BeforeAfterComparison[]    @relation("AfterEvidence")
+
+  @@index([sessionId, itemVersionId, isActive])
+  @@index([handoverId])
+  @@index([vehicleId, partName, createdAt])
+  @@index([validationStatus, inspectionFinding])
+  @@index([sha256Hash])
+  @@index([perceptualHash])
+  @@map("inspection_evidence")
+}
+
+model AiValidationResult {
+  id                 String   @id @default(cuid())
+  evidenceId         String   @db.VarChar(64)
+  evidenceStatus     String   @db.VarChar(30)
+  inspectionFinding  String?  @db.VarChar(30)
+  confidence         Float?
+  imageQuality       Json?
+  recognizedObjects  Json?
+  requiredViewStatus Json?
+  criteriaChecks     Json?
+  damageDetections   Json?
+  rejectionReason    String?  @db.Text
+  retakeInstructions Json?
+  rawResponse        Json?
+  provider           String   @db.VarChar(60)
+  model              String   @db.VarChar(100)
+  latencyMs          Int?
+  createdAt          DateTime @default(now())
+
+  evidence InspectionEvidence @relation(fields: [evidenceId], references: [id], onDelete: Cascade)
+
+  @@index([evidenceId, createdAt])
+  @@index([evidenceStatus, createdAt])
+  @@map("ai_validation_result")
+}
+
+model ValidationAttempt {
+  id                String    @id @default(cuid())
+  evidenceId        String    @db.VarChar(64)
+  attemptNumber     Int
+  jobId             String?   @db.VarChar(120)
+  queueMode         String?   @db.VarChar(20)
+  status            String    @default("QUEUED") @db.VarChar(30) // QUEUED | PROCESSING | COMPLETED | FAILED | TIMEOUT
+  evidenceStatus    String?   @db.VarChar(30)
+  inspectionFinding String?   @db.VarChar(30)
+  errorCode         String?   @db.VarChar(60)
+  errorMessage      String?   @db.Text
+  provider          String?   @db.VarChar(60)
+  model             String?   @db.VarChar(100)
+  latencyMs         Int?
+  startedAt         DateTime?
+  completedAt       DateTime?
+  createdAt         DateTime  @default(now())
+
+  evidence InspectionEvidence @relation(fields: [evidenceId], references: [id], onDelete: Cascade)
+
+  @@index([evidenceId, attemptNumber])
+  @@index([status, createdAt])
+  @@map("validation_attempt")
+}
+
+model BeforeAfterComparison {
+  id                    String   @id @default(cuid())
+  vehicleId             String   @db.VarChar(64)
+  noPolisi              String   @db.VarChar(50)
+  partName              String   @db.VarChar(150)
+  angle                 String?  @db.VarChar(150)
+  beforeEvidenceId      String   @db.VarChar(64)
+  afterEvidenceId       String   @db.VarChar(64)
+  beforeHandoverId      String?  @db.VarChar(64)
+  afterHandoverId       String?  @db.VarChar(64)
+  comparable            Boolean  @default(false)
+  incompatibilityReason String?  @db.Text
+  changesDetected       Boolean  @default(false)
+  changeSummary         String?  @db.Text
+  visualDiffDetails     Json?
+  confidence            Float?
+  provider              String?  @db.VarChar(60)
+  model                 String?  @db.VarChar(100)
+  createdById           String?  @db.VarChar(64)
+  createdAt             DateTime @default(now())
+
+  vehicle        Vehicle            @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  beforeEvidence InspectionEvidence @relation("BeforeEvidence", fields: [beforeEvidenceId], references: [id], onDelete: Cascade)
+  afterEvidence  InspectionEvidence @relation("AfterEvidence", fields: [afterEvidenceId], references: [id], onDelete: Cascade)
+
+  @@index([vehicleId, partName, createdAt])
+  @@index([beforeEvidenceId, afterEvidenceId])
+  @@map("before_after_comparison")
+}
+
 

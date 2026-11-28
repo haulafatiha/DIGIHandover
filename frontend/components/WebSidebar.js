@@ -387,6 +387,14 @@ export default function WebSidebar({ user, activeMenu, navigation, handleLogout,
                 onPress: () => navigateTo('ChecklistManager')
               })}
 
+              {/* DIIS Analytics & AI (Khusus Admin) */}
+              {isManagement && renderMenuItem({
+                label: 'AI Analytics (DIIS)',
+                iconComponent: <Ionicons name="analytics-outline" size={20} color={activeMenu === 'DiisAnalytics' ? '#FFFFFF' : '#7C3AED'} />,
+                active: activeMenu === 'DiisAnalytics',
+                onPress: () => navigateTo('DiisAnalytics')
+              })}
+
               {/* Daftar Kendaraan */}
               {renderMenuItem({
                 label: 'Daftar Kendaraan',
