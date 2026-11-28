@@ -648,13 +648,14 @@ export default function HandoverFormScreen({ route, navigation }) {
   // UPDATE ITEMS LOGIC
   const setItemStatus = (index, statusValue) => {
     const targetItem = items[index];
+    const prevStatus = targetItem?.status;
     setItems(prevItems => {
       const next = [...prevItems];
       if (!next[index]) return prevItems;
       next[index] = {
         ...next[index],
         status: statusValue,
-        catatan: statusValue === 'BAIK' ? '' : next[index].catatan
+        catatan: next[index].catatan || ''
       };
       return next;
     });
@@ -662,17 +663,18 @@ export default function HandoverFormScreen({ route, navigation }) {
     if (diisSession?.id && targetItem?.itemVersionId) {
       updateSessionItemState(diisSession.id, targetItem.itemVersionId, {
         isGood: statusValue === 'BAIK',
-        notes: statusValue === 'BAIK' ? '' : (targetItem.catatan || null)
+        notes: (targetItem.catatan || null)
       }).then(updatedSess => {
         if (updatedSess) setDiisSession(updatedSess);
       }).catch(() => {});
     }
 
-    if (statusValue === 'BAIK') {
-      // Hapus foto kerusakan item ini jika user memilih atau membatalkan ke BAIK
+    // Jika user berganti status (misal RUSAK->BAIK atau sebaliknya), hapus foto lama
+    // KECUALI jika item terkunci (inherited), foto inherited tetap dipertahankan
+    if (prevStatus && statusValue !== prevStatus) {
       setPhotos(prev => {
         const key = 'item_' + index;
-        if (!prev[key]) return prev;
+        if (!prev[key] || prev[key].isInherited) return prev;
         const nextPhotos = { ...prev };
         delete nextPhotos[key];
         return nextPhotos;
@@ -999,12 +1001,12 @@ export default function HandoverFormScreen({ route, navigation }) {
           let photoName = `photo_${key}.jpg`;
           if (key.startsWith('item_')) {
             const idx = parseInt(key.split('_')[1]);
-            // JANGAN KIRIM foto kerusakan jika item tersebut statusnya BUKAN RUSAK!
-            if (!items[idx] || items[idx].status !== 'RUSAK') {
+            if (!items[idx]) {
               continue;
             }
             const itemName = items[idx]?.name.replace(/[^a-zA-Z0-9 ]/g, "").trim();
-            photoName = `Kerusakan_${itemName}.jpg`;
+            const itemStatus = items[idx]?.status === 'BAIK' ? 'Normal' : 'Kerusakan';
+            photoName = `${itemStatus}_${itemName}.jpg`;
           }
 
           const filename = p.uri.split('/').pop();
