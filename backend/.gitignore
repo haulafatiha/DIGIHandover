@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Environment files
+.env
+.env.*
+.env.backup
+.env.local
+!.env.example
+!.env.test.example
+
+# Sensitive Storage & Uploads
+uploads/*
+!uploads/.gitkeep
+private_uploads/*
+logs/*
+!logs/.gitkeep
+
+# IDE & DB files
+.vscode/
+*.db
+*.db-journal
+*.log
